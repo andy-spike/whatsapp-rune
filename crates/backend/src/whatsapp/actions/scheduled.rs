@@ -417,13 +417,26 @@ pub fn scheduled_posted(core: &Core, reveal_key_id: &str, was_posted: bool) {
         if let Some(item) = &item {
             let chat_id = core.resolve_merged(&item.chat_id);
             if core.get_message(&chat_id, &item.id).is_none() {
+                let msg_ts = if item.send_at > 0 {
+                    item.send_at
+                } else {
+                    core.effective_now()
+                };
+                let ephemeral_expiration = core
+                    .get_chat(&chat_id)
+                    .map_or(0, |summary| summary.ephemeral_expiration);
+                let ephemeral_start = if ephemeral_expiration > 0 {
+                    msg_ts
+                } else {
+                    0
+                };
                 let msg = MessageItem {
                     id: item.id.clone(),
                     chat_id,
                     sender_id: UserId::new(core.own().id()),
                     sender_name: "You".to_owned(),
                     outgoing: true,
-                    timestamp: item.send_at.max(now()),
+                    timestamp: msg_ts,
                     seq: 0,
                     kind: MessageKind::Text(item.preview.clone()),
                     reply_to: None,
@@ -437,8 +450,8 @@ pub fn scheduled_posted(core: &Core, reveal_key_id: &str, was_posted: bool) {
                     view_once: false,
                     view_once_opened: false,
                     kept: false,
-                    ephemeral_expiration: 0,
-                    ephemeral_start: 0,
+                    ephemeral_expiration,
+                    ephemeral_start,
                     link_preview: None,
                     label_ids: Vec::new(),
                 };
@@ -630,6 +643,9 @@ mod tests {
         assert!(saved.outgoing);
         assert_eq!(saved.receipt, ReceiptState::Sent);
         assert_eq!(saved.kind, MessageKind::Text("on time".into()));
+        assert_eq!(saved.timestamp, 9_999_999_999);
+        assert_eq!(saved.ephemeral_expiration, 0);
+        assert_eq!(saved.ephemeral_start, 0);
         assert!(store.get_raw_message(&chat, &MessageId::new("S2")).unwrap().is_some());
         let summary = store.get_chat(&chat).unwrap().unwrap();
         assert_eq!(summary.last_message_preview, "on time");
@@ -694,5 +710,36 @@ mod tests {
         let loaded = store.get_scheduled_message(&MessageId::new("S1")).unwrap().unwrap();
         assert_eq!(loaded.state, ScheduledState::Unconfirmed);
         assert_eq!(loaded.reveal_key, vec![9; 32]);
+    }
+
+    #[test]
+    fn scheduled_posted_uses_send_at_and_inherits_chat_ephemeral_expiration() {
+        use crate::storage::{ChatStore, SqliteChatStore};
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (_app, worker) = crate::bridge::channel(None);
+        let dir = std::env::temp_dir().join(format!("wr-sched-eph-test-{}", std::process::id()));
+        let core = Arc::new(Core::new(store.clone(), worker.sink(), dir));
+        core.set_own(jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
+        let chat = ChatId::new("15550001111@s.whatsapp.net");
+        let mut summary = core.blank_chat(&chat);
+        summary.ephemeral_expiration = 86_400;
+        store.upsert_chat(&summary).unwrap();
+        let past_send_at = now() - 120;
+        let item = ScheduledMessageItem {
+            id: MessageId::new("S3"),
+            chat_id: chat.clone(),
+            preview: "disappearing".into(),
+            send_at: past_send_at,
+            reveal_key_id: "rk3".into(),
+            reveal_key: vec![3; 32],
+            created_at: past_send_at - 600,
+            state: ScheduledState::Scheduled,
+        };
+        store.save_scheduled_message(&item).unwrap();
+        scheduled_posted(&core, "rk3", true);
+        let saved = store.get_message(&chat, &MessageId::new("S3")).unwrap().unwrap();
+        assert_eq!(saved.timestamp, past_send_at);
+        assert_eq!(saved.ephemeral_expiration, 86_400);
+        assert_eq!(saved.ephemeral_start, past_send_at);
     }
 }

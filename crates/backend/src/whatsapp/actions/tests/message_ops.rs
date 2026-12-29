@@ -314,3 +314,142 @@ async fn delete_for_everyone_on_failed_outgoing_message_does_not_skip_remote() {
             if message == "Deleted locally — will sync when connected"
     )));
 }
+
+#[test]
+fn apply_edit_and_react_persist_monotonic_timestamps() {
+    let (core, store, _) = sqlite_core();
+    let chat = ChatId::new(ANA);
+    let id = MessageId::new("MONO-1");
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    store
+        .upsert_message(&outgoing_text(&chat, "MONO-1", "v1", ReceiptState::Sent))
+        .unwrap();
+    let server_now = 1_800_000_000;
+    core.observe_authoritative_server_timestamp(server_now);
+    let raw = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&wa::Message::text("v2"));
+    apply_edit_result(
+        &core,
+        &chat,
+        &id,
+        "EDIT-MONO".into(),
+        "v2",
+        &raw,
+        "v1".into(),
+        None,
+    );
+    let edited_at = store.get_message_edited_at(&chat, &id).unwrap().unwrap();
+    assert!(edited_at >= server_now - 5);
+    assert!(!store.update_body_at(&chat, &id, "stale", edited_at - 10).unwrap());
+    assert_eq!(
+        store.get_message(&chat, &id).unwrap().unwrap().kind,
+        MessageKind::Text("v2".into())
+    );
+
+    let own = UserId::new("15559999999@s.whatsapp.net");
+    apply_react_result(&core, &chat, &id, "REACT-MONO".into(), "🔥".into(), None, own.clone());
+    assert!(
+        !store
+            .set_reaction_at(
+                &chat,
+                &id,
+                &Reaction {
+                    emoji: "👎".into(),
+                    sender_id: own,
+                    sender_name: Some("You".into()),
+                },
+                edited_at - 10,
+            )
+            .unwrap()
+    );
+    let saved = store.get_message(&chat, &id).unwrap().unwrap();
+    assert_eq!(saved.reactions.len(), 1);
+    assert_eq!(saved.reactions[0].emoji, "🔥");
+}
+
+#[test]
+fn poll_vote_and_event_rsvp_preserve_concurrent_peer_updates() {
+    let (core, store, app) = sqlite_core();
+    let chat = ChatId::new(GROUP);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    let poll_id = MessageId::new("POLL-1");
+    let mut poll = outgoing_text(&chat, "POLL-1", "", ReceiptState::Sent);
+    poll.kind = MessageKind::Poll {
+        question: "Lunch?".into(),
+        options: vec![
+            PollOption {
+                name: "Tacos".into(),
+            },
+            PollOption {
+                name: "Ramen".into(),
+            },
+        ],
+        selectable_count: 1,
+        is_quiz: false,
+        correct_option: None,
+        votes: Vec::new(),
+    };
+    store.upsert_message(&poll).unwrap();
+    let mut peer_poll_kind = poll.kind.clone();
+    assert!(peer_poll_kind.apply_poll_vote(PollVote {
+        voter_id: UserId::new(ANA),
+        voter_name: Some("Ana".into()),
+        selected: vec!["Ramen".into()],
+        timestamp: 100,
+    }));
+    store
+        .update_message_kind(&chat, &poll_id, &peer_poll_kind)
+        .unwrap();
+    apply_local_poll_vote(&core, &chat, &poll_id, vec!["Tacos".into()]);
+    let saved_poll = store.get_message(&chat, &poll_id).unwrap().unwrap();
+    match saved_poll.kind {
+        MessageKind::Poll { votes, .. } => {
+            assert_eq!(votes.len(), 2);
+            assert!(votes.iter().any(|v| v.voter_id == UserId::new(ANA) && v.selected == ["Ramen"]));
+            assert!(
+                votes
+                    .iter()
+                    .any(|v| v.voter_id == UserId::new("15559999999@s.whatsapp.net")
+                        && v.selected == ["Tacos"])
+            );
+        }
+        other => panic!("expected poll, got {other:?}"),
+    }
+
+    let event_id = MessageId::new("EVT-1");
+    let mut event_msg = outgoing_text(&chat, "EVT-1", "", ReceiptState::Sent);
+    event_msg.kind = event_kind("Demo".into(), None, 1_800_000_000, None, None, None, true);
+    store.upsert_message(&event_msg).unwrap();
+    let mut peer_event_kind = event_msg.kind.clone();
+    assert!(peer_event_kind.apply_event_rsvp(EventRsvp {
+        user_id: UserId::new(BOB),
+        user_name: Some("Bob".into()),
+        status: EventRsvpStatus::Maybe,
+        extra_guests: 0,
+        timestamp: 100,
+    }));
+    store
+        .update_message_kind(&chat, &event_id, &peer_event_kind)
+        .unwrap();
+    apply_local_event_rsvp(&core, &chat, &event_id, EventRsvpStatus::Going, 3);
+    let saved_event = store.get_message(&chat, &event_id).unwrap().unwrap();
+    match saved_event.kind {
+        MessageKind::Event { responses, .. } => {
+            assert_eq!(responses.len(), 2);
+            assert!(
+                responses
+                    .iter()
+                    .any(|r| r.user_id == UserId::new(BOB) && r.status == EventRsvpStatus::Maybe)
+            );
+            assert!(responses.iter().any(|r| {
+                r.user_id == UserId::new("15559999999@s.whatsapp.net")
+                    && r.status == EventRsvpStatus::Going
+                    && r.extra_guests == 1
+            }));
+        }
+        other => panic!("expected event, got {other:?}"),
+    }
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|e| matches!(e, BackendEvent::MessageUpserted(m) if m.id == poll_id)));
+    assert!(events.iter().any(|e| matches!(e, BackendEvent::MessageUpserted(m) if m.id == event_id)));
+}

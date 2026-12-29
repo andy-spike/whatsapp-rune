@@ -310,6 +310,14 @@ pub async fn upload(
     upload_with(core, &uploader, item).await
 }
 
+pub(crate) fn upload_memory_permits_for(size_bytes: u64) -> u32 {
+    size_bytes
+        .saturating_add(1_048_575)
+        .checked_div(1_048_576)
+        .unwrap_or(1)
+        .clamp(1, 512) as u32
+}
+
 pub async fn upload_with(
     core: &Core,
     uploader: &dyn MediaUploader,
@@ -317,31 +325,41 @@ pub async fn upload_with(
 ) -> Option<Delivery> {
     let chat = core.resolve_merged(&item.chat_id);
     let mut phase = UploadPhase::Preparing;
-    let prepared = async {
+    let uploaded = async {
         let media = item.kind.media().ok_or("Nothing to upload")?;
         let path = media.local_path.as_ref().ok_or("The file is gone")?;
+        let size_bytes = tokio::fs::metadata(path)
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error, "could not stat attachment for upload");
+                "Could not read the file".to_owned()
+            })?
+            .len();
+        let permits = upload_memory_permits_for(size_bytes);
+        let _budget = core
+            .upload_memory_permits()
+            .acquire_many(permits)
+            .await
+            .map_err(|_| "Upload canceled".to_owned())?;
         let bytes = tokio::fs::read(path).await.map_err(|error| {
             tracing::warn!(error = %error, "could not read attachment for upload");
-            "Could not read the file"
+            "Could not read the file".to_owned()
         })?;
-        Ok::<_, String>((bytes, media_type_for(&item.kind)))
+        let (next, _) = step_upload(phase, UploadEvent::UploadStarted);
+        phase = next;
+        match uploader
+            .upload_media(&item.id, bytes, media_type_for(&item.kind))
+            .await
+        {
+            Ok(uploaded) => {
+                let (next, _) = step_upload(phase, UploadEvent::UploadSucceeded);
+                phase = next;
+                Ok(uploaded)
+            }
+            Err(error) => Err(error),
+        }
     }
     .await;
-    let uploaded = match prepared {
-        Ok((bytes, media_type)) => {
-            let (next, _) = step_upload(phase, UploadEvent::UploadStarted);
-            phase = next;
-            match uploader.upload_media(&item.id, bytes, media_type).await {
-                Ok(uploaded) => {
-                    let (next, _) = step_upload(phase, UploadEvent::UploadSucceeded);
-                    phase = next;
-                    Ok(uploaded)
-                }
-                Err(error) => Err(error),
-            }
-        }
-        Err(error) => Err(error),
-    };
     let uploaded = match uploaded {
         Ok(uploaded) => uploaded,
         Err(error) => {

@@ -51,6 +51,22 @@ pub async fn retry(
         _ => None,
     }
 }
+fn sanitize_forwarded_kind(mut kind: MessageKind) -> MessageKind {
+    match &mut kind {
+        MessageKind::Poll { votes, .. } => votes.clear(),
+        MessageKind::Event { responses, .. } => responses.clear(),
+        _ => {}
+    }
+    if let Some(media) = kind.media_mut() {
+        media.status = if media.local_path.is_some() {
+            MediaStatus::Ready
+        } else {
+            MediaStatus::NotDownloaded
+        };
+    }
+    kind
+}
+
 pub fn forward(
     core: &Core,
     from: &ChatId,
@@ -68,9 +84,17 @@ pub fn forward(
         if original.deleted {
             continue;
         }
+        if original.view_once {
+            core.error(
+                Some(from.clone()),
+                "View-once messages cannot be forwarded",
+            );
+            continue;
+        }
         let message = raw.get_base_message().prepare_for_forward();
+        let kind = sanitize_forwarded_kind(original.kind.clone());
         for chat in to {
-            let mut item = pending(core, chat, original.kind.clone(), None, None);
+            let mut item = pending(core, chat, kind.clone(), None, None);
             item.forwarded = true;
             if let Some(saved_chat) = record(core, &item, Some(&message)) {
                 deliveries.push(Delivery {

@@ -465,3 +465,42 @@ pub async fn set_status_muted_rolls_back_when_offline() {
     set_status_muted(core, None, user.clone(), false).await;
     assert!(store.list_muted_status_users().unwrap().contains(&user));
 }
+
+#[tokio::test]
+pub async fn stage_status_media_cleans_up_on_drop_and_uses_private_permissions() {
+    let (core, _, _) = status_core();
+    let id = MessageId::new("ST-CLEAN-1");
+    let (cached, thumb, cleanup) =
+        stage_status_media(&core, &id, "jpg", b"image-bytes".to_vec(), Some(b"thumb")).await;
+    let cached = cached.expect("cached media");
+    let thumb = thumb.expect("cached thumb");
+    assert!(cached.exists());
+    assert!(thumb.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&cached).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&thumb).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    drop(cleanup);
+    assert!(!cached.exists());
+    assert!(!thumb.exists());
+
+    let id2 = MessageId::new("ST-KEEP-1");
+    let (cached2, thumb2, mut cleanup2) =
+        stage_status_media(&core, &id2, "jpg", b"image-bytes".to_vec(), Some(b"thumb")).await;
+    let cached2 = cached2.expect("cached media");
+    let thumb2 = thumb2.expect("cached thumb");
+    cleanup2.disarm();
+    drop(cleanup2);
+    assert!(cached2.exists());
+    assert!(thumb2.exists());
+    let _ = std::fs::remove_file(&cached2);
+    let _ = std::fs::remove_file(&thumb2);
+}

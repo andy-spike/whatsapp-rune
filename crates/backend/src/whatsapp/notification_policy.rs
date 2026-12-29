@@ -70,6 +70,9 @@ pub fn decide(input: NotificationInput<'_>) -> NotificationDecision {
     if input.event == NotificationEvent::ChannelPost && !input.channel_enabled {
         return NotificationDecision::Suppress(SuppressReason::ChannelDisabled);
     }
+    if input.event == NotificationEvent::ReactionOnOther {
+        return NotificationDecision::Suppress(SuppressReason::NotOnMyMessage);
+    }
     if input.locked {
         return NotificationDecision::Generic;
     }
@@ -351,6 +354,23 @@ mod tests {
         assert_eq!(
             decide(muted),
             NotificationDecision::Suppress(SuppressReason::Muted)
+        );
+    }
+
+    #[test]
+    fn locked_chats_suppress_reaction_on_other() {
+        let settings = settings();
+        let mut case = input(NotificationEvent::ReactionOnOther, &settings);
+        case.locked = true;
+        assert_eq!(
+            decide(case),
+            NotificationDecision::Suppress(SuppressReason::NotOnMyMessage)
+        );
+        case.muted = true;
+        case.archived = true;
+        assert_eq!(
+            decide(case),
+            NotificationDecision::Suppress(SuppressReason::NotOnMyMessage)
         );
     }
 

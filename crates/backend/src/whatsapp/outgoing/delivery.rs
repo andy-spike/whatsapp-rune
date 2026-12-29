@@ -1,13 +1,28 @@
 use super::*;
 
 pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Delivery) {
-    deliver_with(core, delivery, move |chat, id, message, ephemeral| async move {
+    let retry_client = client.clone();
+    let retry_core = core.clone();
+    let phase = deliver_with(core, delivery, move |chat, id, message, ephemeral| async move {
         send(client.as_deref(), &chat, &id, message, ephemeral).await
     })
     .await;
+    if phase == DeliveryPhase::QueuedOffline
+        && let Some(logged_in_client) = retry_client.filter(|c| c.is_logged_in())
+    {
+        retry_core.request_offline_flush();
+        let epoch = retry_core.wipe_epoch();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if retry_core.is_fenced(epoch) || !logged_in_client.is_logged_in() {
+                return;
+            }
+            crate::whatsapp::actions::flush_offline_queue(retry_core, logged_in_client).await;
+        });
+    }
 }
 
-pub async fn deliver_with<F, Fut>(core: Arc<Core>, delivery: Delivery, sender: F)
+pub async fn deliver_with<F, Fut>(core: Arc<Core>, delivery: Delivery, sender: F) -> DeliveryPhase
 where
     F: FnOnce(ChatId, MessageId, wa::Message, u32) -> Fut,
     Fut: Future<Output = Result<(), String>>,
@@ -17,9 +32,9 @@ where
     let phase = DeliveryPhase::Queued;
     if core.checked(core.store.get_message(&chat, &id)) == Some(None) {
         core.finish_interactive_response(&id, false);
-        let (_, effects) = step_delivery(phase, DeliveryEvent::MessageMissing);
+        let (phase, effects) = step_delivery(phase, DeliveryEvent::MessageMissing);
         apply_delivery_effects(&core, &chat, &id, effects);
-        return;
+        return phase;
     }
     let (phase, _) = step_delivery(phase, DeliveryEvent::BeginSend);
     let ephemeral_expiration = core
@@ -43,8 +58,9 @@ where
             }
         }
     };
-    let (_, effects) = step_delivery(phase, event);
+    let (phase, effects) = step_delivery(phase, event);
     apply_delivery_effects(&core, &chat, &id, effects);
+    phase
 }
 
 fn apply_delivery_effects(

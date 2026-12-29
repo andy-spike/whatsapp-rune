@@ -124,6 +124,7 @@ pub async fn album_with(
     for (position, item) in staged.iter().enumerate() {
         let transport = transport.clone();
         let semaphore = semaphore.clone();
+        let budget_pool = core.upload_memory_permits().clone();
         let media = item.kind.media().cloned();
         let media_type = media_type_for(&item.kind);
         let item_id = item.id.clone();
@@ -135,6 +136,17 @@ pub async fn album_with(
             };
             let Some(path) = media.local_path else {
                 return (position, Err("The file is gone".to_owned()));
+            };
+            let size_bytes = match tokio::fs::metadata(&path).await {
+                Ok(meta) => meta.len(),
+                Err(error) => {
+                    tracing::warn!(error = %error, "could not stat album attachment for upload");
+                    return (position, Err("Could not read the file".to_owned()));
+                }
+            };
+            let permits = upload_memory_permits_for(size_bytes);
+            let Ok(_budget) = budget_pool.acquire_many(permits).await else {
+                return (position, Err("Upload canceled".to_owned()));
             };
             let bytes = match tokio::fs::read(&path).await {
                 Ok(bytes) => bytes,

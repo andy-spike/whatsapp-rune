@@ -1,8 +1,87 @@
 use super::*;
-use crate::storage::{OfflineActionKind, OfflineQueueItem};
+use crate::storage::{
+    OfflineActionKind, OfflineMessageRange, OfflineMessageRangeKey, OfflineQueueItem,
+    PendingReadReceiptRow,
+};
 use whatsapp_rust::ScheduledAcknowledgement;
 
 pub const MAX_OFFLINE_ATTEMPTS: u32 = 5;
+const OFFLINE_FLUSH_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+const EXPIRED_OFFLINE_SEND_ERROR: &str =
+    "A disappearing message expired before it could be sent.";
+
+pub(crate) fn capture_chat_message_range(core: &Core, chat: &ChatId) -> Option<OfflineMessageRange> {
+    let recent = core
+        .checked(core.store.list_messages(chat, None, 20))
+        .unwrap_or_default();
+    let latest = recent.last();
+    let last_system_message_timestamp = recent
+        .iter()
+        .rev()
+        .find(|m| matches!(m.kind, MessageKind::System(_)))
+        .map(|m| m.timestamp);
+    let chat_last_ts = core.get_chat(chat).map_or(0, |summary| summary.last_message_ts);
+    let last_message_timestamp = latest.map_or(0, |m| m.timestamp).max(chat_last_ts);
+    if last_message_timestamp <= 0 && latest.is_none() {
+        return None;
+    }
+    let messages = latest
+        .map(|msg| {
+            vec![OfflineMessageRangeKey {
+                message_id: msg.id.clone(),
+                from_me: msg.outgoing,
+                wire_sender: (!msg.outgoing).then(|| core.wire_sender(msg)),
+                timestamp: msg.timestamp,
+            }]
+        })
+        .unwrap_or_default();
+    Some(OfflineMessageRange {
+        last_message_timestamp,
+        last_system_message_timestamp,
+        messages,
+    })
+}
+
+pub(crate) fn to_wa_message_range(
+    address: &Jid,
+    range: &OfflineMessageRange,
+) -> whatsapp_rust::SyncActionMessageRange {
+    let parsed: Vec<(whatsapp_rust::MessageId, Option<Jid>, bool, i64)> = range
+        .messages
+        .iter()
+        .filter_map(|key| {
+            let wire_id = whatsapp_rust::MessageId::new(key.message_id.as_str()).ok()?;
+            let sender = if key.from_me {
+                None
+            } else {
+                key.wire_sender.as_deref().and_then(jid::parse)
+            };
+            Some((wire_id, sender, key.from_me, key.timestamp))
+        })
+        .collect();
+    let refs = parsed.iter().filter_map(|(wire_id, sender, from_me, ts)| {
+        MessageRef::new(address, wire_id.clone(), sender.as_ref(), *from_me)
+            .ok()
+            .map(|reference| (reference, *ts))
+    });
+    whatsapp_rust::message_range(
+        range.last_message_timestamp,
+        range.last_system_message_timestamp,
+        refs,
+    )
+}
+
+pub(crate) fn best_message_range(rows: &[PendingReadReceiptRow]) -> Option<OfflineMessageRange> {
+    rows.iter()
+        .filter_map(|row| row.message_range.as_ref())
+        .max_by_key(|range| range.last_message_timestamp)
+        .cloned()
+}
 
 pub fn is_transient_offline_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
@@ -89,14 +168,18 @@ pub(crate) async fn cancel_scheduled_for_delete(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn queue_offline_action(
+pub(crate) fn queue_offline_action_with_range(
     core: &Core,
     chat: &ChatId,
     kind: &OfflineActionKind,
+    message_range: Option<&OfflineMessageRange>,
     toast: &str,
 ) -> bool {
     if core
-        .checked(core.store.enqueue_offline_action(chat, kind, now()))
+        .checked(
+            core.store
+                .enqueue_offline_action_with_range(chat, kind, message_range, now()),
+        )
         .is_some()
     {
         core.emit(BackendEvent::Toast {
@@ -107,6 +190,15 @@ pub(crate) fn queue_offline_action(
     } else {
         false
     }
+}
+
+pub(crate) fn queue_offline_action(
+    core: &Core,
+    chat: &ChatId,
+    kind: &OfflineActionKind,
+    toast: &str,
+) -> bool {
+    queue_offline_action_with_range(core, chat, kind, None, toast)
 }
 
 pub(crate) enum OfflineExecResult {
@@ -197,33 +289,44 @@ fn apply_flush_effect(
     }
 }
 
-pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
-    core: Arc<Core>,
-    is_connected: C,
-    mut exec: F,
-) where
+enum PassOutcome {
+    Complete,
+    StoppedTransient,
+    StoppedOther,
+}
+
+async fn run_offline_flush_pass<C, F, Fut>(
+    core: &Core,
+    is_connected: &C,
+    epoch: u64,
+    exec: &mut F,
+) -> PassOutcome
+where
     C: Fn() -> bool,
-    F: FnMut(ChatId, OfflineActionKind, Option<(wa::Message, u32)>) -> Fut,
+    F: FnMut(
+        ChatId,
+        OfflineActionKind,
+        Option<(wa::Message, u32)>,
+        Option<OfflineMessageRange>,
+    ) -> Fut,
     Fut: Future<Output = OfflineExecResult>,
 {
-    let Some(_guard) = core.begin_offline_flush() else {
-        return;
-    };
     let Some(items) = core.checked(core.store.list_offline_actions()) else {
-        return;
+        return PassOutcome::StoppedOther;
     };
     for item in items {
-        if !is_connected() {
-            break;
+        if core.is_fenced(epoch) || !is_connected() {
+            return PassOutcome::StoppedOther;
         }
         let chat = core.resolve_merged(&item.chat_id);
         let payload = match &item.kind {
             OfflineActionKind::SendMessage { message_id } => {
                 let Some(message_opt) = core.checked(core.store.get_message(&chat, message_id))
                 else {
-                    break;
+                    return PassOutcome::StoppedOther;
                 };
                 let Some(message) = message_opt else {
+                    core.error(Some(chat.clone()), EXPIRED_OFFLINE_SEND_ERROR);
                     let _ = core.checked(core.store.delete_offline_action(item.id));
                     continue;
                 };
@@ -233,13 +336,38 @@ pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
                     let _ = core.checked(core.store.delete_offline_action(item.id));
                     continue;
                 }
+                if message.ephemeral_expiration > 0 {
+                    let current = core.effective_now();
+                    let start = if message.ephemeral_start > 0 {
+                        message.ephemeral_start
+                    } else {
+                        message.timestamp
+                    };
+                    if start > 0
+                        && current.saturating_sub(start) >= i64::from(message.ephemeral_expiration)
+                    {
+                        apply_flush_effect(
+                            core,
+                            &item,
+                            &chat,
+                            OfflineFlushEffect::FailMessageAndRemove,
+                            Some(EXPIRED_OFFLINE_SEND_ERROR),
+                        );
+                        continue;
+                    }
+                    if core.checked(core.store.set_message_timestamp(&chat, message_id, current))
+                        == Some(true)
+                    {
+                        core.emit_message(&chat, message_id);
+                    }
+                }
                 let Some(raw_opt) = core.checked(core.store.get_raw_message(&chat, message_id))
                 else {
-                    break;
+                    return PassOutcome::StoppedOther;
                 };
                 let Some(raw) = raw_opt else {
                     apply_flush_effect(
-                        &core,
+                        core,
                         &item,
                         &chat,
                         OfflineFlushEffect::FailMessageAndRemove,
@@ -249,7 +377,7 @@ pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
                 };
                 let Ok(proto) = whatsapp_rust::waproto::codec::message_decode(&raw) else {
                     apply_flush_effect(
-                        &core,
+                        core,
                         &item,
                         &chat,
                         OfflineFlushEffect::FailMessageAndRemove,
@@ -265,12 +393,18 @@ pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
             _ => None,
         };
         let category = action_category(&item.kind);
-        let result = exec(chat.clone(), item.kind.clone(), payload).await;
+        let result = exec(
+            chat.clone(),
+            item.kind.clone(),
+            payload,
+            item.message_range.clone(),
+        )
+        .await;
         let chat = core.resolve_merged(&chat);
         let stop = match result {
             OfflineExecResult::Succeeded => {
                 let stop = apply_flush_effect(
-                    &core,
+                    core,
                     &item,
                     &chat,
                     step_offline_flush(category, OfflineFlushEvent::Succeeded),
@@ -279,7 +413,9 @@ pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
                 if let OfflineActionKind::SendMessage { message_id } = &item.kind
                     && core
                         .get_message(&chat, message_id)
-                        .is_some_and(|m| matches!(m.receipt, ReceiptState::Pending | ReceiptState::Failed))
+                        .is_some_and(|m| {
+                            matches!(m.receipt, ReceiptState::Pending | ReceiptState::Failed)
+                        })
                 {
                     core.receipts(&chat, std::slice::from_ref(message_id), ReceiptState::Sent);
                 }
@@ -287,7 +423,7 @@ pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
             }
             OfflineExecResult::Rejected(err) => {
                 let effect = step_offline_flush(category, OfflineFlushEvent::TerminalError);
-                apply_flush_effect(&core, &item, &chat, effect, Some(&err))
+                apply_flush_effect(core, &item, &chat, effect, Some(&err))
             }
             OfflineExecResult::Indeterminate(err) => {
                 let attempts = core
@@ -302,7 +438,7 @@ pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
                 } else {
                     &err
                 };
-                apply_flush_effect(&core, &item, &chat, effect, Some(msg))
+                apply_flush_effect(core, &item, &chat, effect, Some(msg))
             }
             OfflineExecResult::Failed(err) => {
                 let event = if is_transient_offline_error(&err) {
@@ -314,13 +450,100 @@ pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
                     OfflineFlushEvent::TerminalError
                 };
                 let effect = step_offline_flush(category, event);
-                apply_flush_effect(&core, &item, &chat, effect, Some(&err))
+                apply_flush_effect(core, &item, &chat, effect, Some(&err))
             }
         };
         if stop {
-            break;
+            return PassOutcome::StoppedTransient;
         }
     }
+    PassOutcome::Complete
+}
+
+pub(crate) async fn flush_offline_queue_with_backoff<C, F, Fut>(
+    core: Arc<Core>,
+    is_connected: C,
+    retry_delays: &[Duration],
+    mut exec: F,
+) where
+    C: Fn() -> bool,
+    F: FnMut(
+        ChatId,
+        OfflineActionKind,
+        Option<(wa::Message, u32)>,
+        Option<OfflineMessageRange>,
+    ) -> Fut,
+    Fut: Future<Output = OfflineExecResult>,
+{
+    core.request_offline_flush();
+    let Some(mut guard) = core.begin_offline_flush() else {
+        return;
+    };
+    let epoch = core.wipe_epoch();
+    let mut backoff_index = 0usize;
+    loop {
+        if core.is_fenced(epoch) || !is_connected() {
+            break;
+        }
+        let _ = core.take_offline_flush_requested();
+        match run_offline_flush_pass(&core, &is_connected, epoch, &mut exec).await {
+            PassOutcome::Complete => {
+                backoff_index = 0;
+                if core.take_offline_flush_requested()
+                    && is_connected()
+                    && !core.is_fenced(epoch)
+                {
+                    continue;
+                }
+                drop(guard);
+                if !core.take_offline_flush_requested()
+                    || core.is_fenced(epoch)
+                    || !is_connected()
+                {
+                    return;
+                }
+                guard = match core.begin_offline_flush() {
+                    Some(next) => next,
+                    None => {
+                        core.request_offline_flush();
+                        match core.begin_offline_flush() {
+                            Some(next) => next,
+                            None => return,
+                        }
+                    }
+                };
+            }
+            PassOutcome::StoppedTransient => {
+                let Some(delay) = retry_delays.get(backoff_index).copied() else {
+                    break;
+                };
+                backoff_index += 1;
+                tokio::time::sleep(delay).await;
+                if core.is_fenced(epoch) || !is_connected() {
+                    break;
+                }
+            }
+            PassOutcome::StoppedOther => break,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn flush_offline_queue_with<C, F, Fut>(
+    core: Arc<Core>,
+    is_connected: C,
+    exec: F,
+) where
+    C: Fn() -> bool,
+    F: FnMut(
+        ChatId,
+        OfflineActionKind,
+        Option<(wa::Message, u32)>,
+        Option<OfflineMessageRange>,
+    ) -> Fut,
+    Fut: Future<Output = OfflineExecResult>,
+{
+    flush_offline_queue_with_backoff(core, is_connected, &[], exec).await;
 }
 
 fn build_target(
@@ -344,6 +567,7 @@ async fn execute_offline_action(
     chat: &ChatId,
     kind: &OfflineActionKind,
     payload: Option<(wa::Message, u32)>,
+    message_range: Option<OfflineMessageRange>,
 ) -> OfflineExecResult {
     match kind {
         OfflineActionKind::SendMessage { message_id } => {
@@ -389,9 +613,12 @@ async fn execute_offline_action(
             } else {
                 StarredMessages::Keep
             });
+            let wa_range = message_range
+                .as_ref()
+                .map(|range| to_wa_message_range(&address, range));
             match client
                 .chat_actions()
-                .clear_chat_with_options(&address, options, None)
+                .clear_chat_with_options(&address, options, wa_range)
                 .await
             {
                 Ok(()) => OfflineExecResult::Succeeded,
@@ -403,7 +630,14 @@ async fn execute_offline_action(
                 Ok(address) => address,
                 Err(err) => return OfflineExecResult::Failed(err),
             };
-            match client.chat_actions().delete_chat(&address, true, None).await {
+            let wa_range = message_range
+                .as_ref()
+                .map(|range| to_wa_message_range(&address, range));
+            match client
+                .chat_actions()
+                .delete_chat(&address, true, wa_range)
+                .await
+            {
                 Ok(()) => OfflineExecResult::Succeeded,
                 Err(err) => OfflineExecResult::Failed(err.to_string()),
             }
@@ -467,12 +701,15 @@ async fn execute_offline_action(
 
 pub async fn flush_offline_queue(core: Arc<Core>, client: Arc<Client>) {
     let check_client = client.clone();
-    flush_offline_queue_with(
+    flush_offline_queue_with_backoff(
         core,
         move || check_client.is_socket_connected(),
-        move |chat, kind, payload| {
+        &OFFLINE_FLUSH_RETRY_DELAYS,
+        move |chat, kind, payload, message_range| {
             let client = client.clone();
-            async move { execute_offline_action(&client, &chat, &kind, payload).await }
+            async move {
+                execute_offline_action(&client, &chat, &kind, payload, message_range).await
+            }
         },
     )
     .await;

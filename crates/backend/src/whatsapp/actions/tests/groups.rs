@@ -267,3 +267,124 @@ async fn set_subject_and_set_description_roll_back_when_offline() {
         Some("Original Desc")
     );
 }
+
+#[test]
+fn apply_participant_change_responses_excludes_failed_jids() {
+    use whatsapp_rust::ParticipantChangeResponse;
+    use whatsapp_rust::wacore::protocol::ProtocolNode;
+    use whatsapp_rust::wacore_binary::builder::NodeBuilder;
+    let make_response = |jid_str: &str, status: &str, error: Option<&str>| {
+        let mut builder = NodeBuilder::new("participant")
+            .attr("jid", jid_str)
+            .attr("type", status);
+        if let Some(error) = error {
+            builder = builder.attr("error", error);
+        }
+        let node = builder.build();
+        ParticipantChangeResponse::try_from_node_ref(&node.as_node_ref()).unwrap()
+    };
+    let rig = Rig::new();
+    let chat = ChatId::new(GROUP);
+    let ana_lid = jid::parse("999000111@lid").unwrap();
+    let ana_pn = jid::parse(ANA).unwrap();
+    rig.core.learn(&ana_lid, &ana_pn);
+    rig.store.upsert_chat(&rig.core.blank_chat(&chat)).unwrap();
+    rig.store
+        .upsert_group(&GroupInfo {
+            id: chat.clone(),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: vec![GroupParticipant {
+                id: UserId::new(BOB),
+                name: Some("Bob".into()),
+                is_admin: false,
+                is_super_admin: false,
+                wire: Some(BOB.into()),
+                label: None,
+            }],
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
+        })
+        .unwrap();
+    let ok_add = make_response("15550004444@s.whatsapp.net", "200", None);
+    let fail_add = make_response("999000111@lid", "403", Some("forbidden"));
+    let failures = apply_participant_change_responses(
+        &rig.core,
+        &chat,
+        GroupParticipantAction::Add,
+        &[UserId::new("15550004444@s.whatsapp.net"), UserId::new(ANA)],
+        &[ok_add, fail_add],
+    );
+    assert_eq!(failures.len(), 1);
+    let ids: Vec<String> = rig
+        .store
+        .get_group(&chat)
+        .unwrap()
+        .unwrap()
+        .participants
+        .into_iter()
+        .map(|p| p.id.0)
+        .collect();
+    assert!(ids.contains(&"15550004444@s.whatsapp.net".to_owned()));
+    assert!(!ids.contains(&ANA.to_owned()));
+
+    let fail_remove = make_response(BOB, "404", Some("not-found"));
+    let ok_promote = make_response("15550004444@s.whatsapp.net", "200", None);
+    let fail_promote = make_response(BOB, "403", Some("forbidden"));
+    apply_participant_change_responses(
+        &rig.core,
+        &chat,
+        GroupParticipantAction::Remove,
+        &[UserId::new(BOB)],
+        &[fail_remove],
+    );
+    assert!(
+        rig.store
+            .get_group(&chat)
+            .unwrap()
+            .unwrap()
+            .participants
+            .iter()
+            .any(|p| p.id == UserId::new(BOB))
+    );
+    apply_participant_change_responses(
+        &rig.core,
+        &chat,
+        GroupParticipantAction::Promote,
+        &[UserId::new("15550004444@s.whatsapp.net"), UserId::new(BOB)],
+        &[ok_promote, fail_promote],
+    );
+    let group = rig.store.get_group(&chat).unwrap().unwrap();
+    assert!(
+        group
+            .participants
+            .iter()
+            .find(|p| p.id == UserId::new("15550004444@s.whatsapp.net"))
+            .unwrap()
+            .is_admin
+    );
+    assert!(
+        !group
+            .participants
+            .iter()
+            .find(|p| p.id == UserId::new(BOB))
+            .unwrap()
+            .is_admin
+    );
+}

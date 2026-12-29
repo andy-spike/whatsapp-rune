@@ -259,7 +259,7 @@ async fn flush_offline_queue_processes_all_kinds_in_fifo_order() {
     }
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_exec = seen.clone();
-    flush_offline_queue_with(core.clone(), || true, move |_, kind, _| {
+    flush_offline_queue_with(core.clone(), || true, move |_, kind, _, _| {
         let seen = seen_exec.clone();
         async move {
             lock(&seen).push(kind);
@@ -317,7 +317,7 @@ async fn flush_stops_on_transient_retries_and_rolls_back_at_limit_or_terminal() 
     for expected_attempts in 1..MAX_OFFLINE_ATTEMPTS {
         let calls = Arc::new(Mutex::new(0usize));
         let calls_exec = calls.clone();
-        flush_offline_queue_with(core.clone(), || true, move |_, _, _| {
+        flush_offline_queue_with(core.clone(), || true, move |_, _, _, _| {
             let calls = calls_exec.clone();
             async move {
                 *lock(&calls) += 1;
@@ -333,7 +333,7 @@ async fn flush_stops_on_transient_retries_and_rolls_back_at_limit_or_terminal() 
 
     let first_call = Arc::new(Mutex::new(0usize));
     let first_exec = first_call.clone();
-    flush_offline_queue_with(core.clone(), || true, move |_, kind, _| {
+    flush_offline_queue_with(core.clone(), || true, move |_, kind, _, _| {
         let first_call = first_exec.clone();
         async move {
             *lock(&first_call) += 1;
@@ -392,7 +392,7 @@ async fn flush_skips_sent_or_missing_and_stops_when_disconnected() {
         .unwrap();
     let executed = Arc::new(Mutex::new(0usize));
     let exec_count = executed.clone();
-    flush_offline_queue_with(core.clone(), || true, move |_, _, _| {
+    flush_offline_queue_with(core.clone(), || true, move |_, _, _, _| {
         let exec_count = exec_count.clone();
         async move {
             *lock(&exec_count) += 1;
@@ -407,7 +407,7 @@ async fn flush_skips_sent_or_missing_and_stops_when_disconnected() {
         .enqueue_offline_action(&chat, &OfflineActionKind::DeleteChat, 3)
         .unwrap();
     let exec_count = executed.clone();
-    flush_offline_queue_with(core, || false, move |_, _, _| {
+    flush_offline_queue_with(core, || false, move |_, _, _, _| {
         let exec_count = exec_count.clone();
         async move {
             *lock(&exec_count) += 1;
@@ -458,7 +458,7 @@ async fn flush_cancel_scheduled_handles_rejected_and_indeterminate() {
         )
         .unwrap();
     for _ in 0..MAX_OFFLINE_ATTEMPTS {
-        flush_offline_queue_with(core.clone(), || true, |_, kind, _| async move {
+        flush_offline_queue_with(core.clone(), || true, |_, kind, _, _| async move {
             match kind {
                 OfflineActionKind::CancelScheduled { message_id, .. }
                     if message_id.as_str() == "SCH-R" =>
@@ -484,4 +484,249 @@ async fn flush_cancel_scheduled_handles_rejected_and_indeterminate() {
         event,
         BackendEvent::Error { message, .. } if message.contains("confirm cancellation")
     )));
+}
+
+#[tokio::test]
+async fn flush_reruns_when_requested_during_active_flush_and_passes_ranges() {
+    let (core, store, _) = sqlite_core();
+    let chat = ChatId::new(ANA);
+    let range = OfflineMessageRange {
+        last_message_timestamp: 1_700_000_500,
+        last_system_message_timestamp: Some(1_700_000_400),
+        messages: vec![OfflineMessageRangeKey {
+            message_id: MessageId::new("M-LATEST"),
+            from_me: true,
+            wire_sender: None,
+            timestamp: 1_700_000_500,
+        }],
+    };
+    let wa_range = to_wa_message_range(&jid_of(ANA).unwrap(), &range);
+    assert_eq!(wa_range.last_message_timestamp, Some(1_700_000_500));
+    assert_eq!(wa_range.last_system_message_timestamp, Some(1_700_000_400));
+    assert_eq!(wa_range.messages.len(), 1);
+    assert_eq!(
+        wa_range.messages[0]
+            .key
+            .as_option()
+            .and_then(|k| k.id.as_deref()),
+        Some("M-LATEST")
+    );
+    store
+        .enqueue_offline_action_with_range(
+            &chat,
+            &OfflineActionKind::ClearChat {
+                delete_starred: false,
+            },
+            Some(&range),
+            1,
+        )
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_exec = seen.clone();
+    let core_exec = core.clone();
+    let store_exec = store.clone();
+    let chat_exec = chat.clone();
+    let second_range = range.clone();
+    flush_offline_queue_with(core.clone(), || true, move |_, kind, _, item_range| {
+        let seen = seen_exec.clone();
+        let core_exec = core_exec.clone();
+        let store_exec = store_exec.clone();
+        let chat_exec = chat_exec.clone();
+        let second_range = second_range.clone();
+        async move {
+            let mut log = lock(&seen);
+            log.push((kind.clone(), item_range));
+            if log.len() == 1 {
+                store_exec
+                    .enqueue_offline_action_with_range(
+                        &chat_exec,
+                        &OfflineActionKind::DeleteChat,
+                        Some(&second_range),
+                        2,
+                    )
+                    .unwrap();
+                core_exec.request_offline_flush();
+            }
+            OfflineExecResult::Succeeded
+        }
+    })
+    .await;
+    let log = lock(&seen);
+    assert_eq!(log.len(), 2);
+    assert_eq!(
+        log[0],
+        (
+            OfflineActionKind::ClearChat {
+                delete_starred: false
+            },
+            Some(range.clone())
+        )
+    );
+    assert_eq!(log[1], (OfflineActionKind::DeleteChat, Some(range)));
+    assert!(store.list_offline_actions().unwrap().is_empty());
+
+    let older_row = PendingReadReceiptRow {
+        id: 1,
+        chat_id: chat.clone(),
+        sender_jid: None,
+        message_ids: vec!["a".into()],
+        message_range: Some(OfflineMessageRange {
+            last_message_timestamp: 100,
+            last_system_message_timestamp: None,
+            messages: Vec::new(),
+        }),
+        created_at: 1,
+    };
+    let newer_row = PendingReadReceiptRow {
+        id: 2,
+        chat_id: chat,
+        sender_jid: None,
+        message_ids: vec!["b".into()],
+        message_range: Some(OfflineMessageRange {
+            last_message_timestamp: 250,
+            last_system_message_timestamp: Some(200),
+            messages: Vec::new(),
+        }),
+        created_at: 2,
+    };
+    assert_eq!(
+        best_message_range(&[older_row, newer_row]).map(|r| r.last_message_timestamp),
+        Some(250)
+    );
+}
+
+#[tokio::test]
+async fn flush_backoff_retries_transient_error_and_stops_when_fenced() {
+    let (core, store, _) = sqlite_core();
+    let chat = ChatId::new(ANA);
+    store
+        .enqueue_offline_action(&chat, &OfflineActionKind::DeleteChat, 1)
+        .unwrap();
+    let calls = Arc::new(Mutex::new(0usize));
+    let calls_exec = calls.clone();
+    flush_offline_queue_with_backoff(
+        core.clone(),
+        || true,
+        &[Duration::from_millis(1), Duration::from_millis(1)],
+        move |_, _, _, _| {
+            let calls = calls_exec.clone();
+            async move {
+                let mut count = lock(&calls);
+                *count += 1;
+                if *count == 1 {
+                    OfflineExecResult::Failed("timed out".to_owned())
+                } else {
+                    OfflineExecResult::Succeeded
+                }
+            }
+        },
+    )
+    .await;
+    assert_eq!(*lock(&calls), 2);
+    assert!(store.list_offline_actions().unwrap().is_empty());
+
+    store
+        .enqueue_offline_action(&chat, &OfflineActionKind::DeleteChat, 2)
+        .unwrap();
+    let fenced_calls = Arc::new(Mutex::new(0usize));
+    let fenced_exec = fenced_calls.clone();
+    let fence_core = core.clone();
+    flush_offline_queue_with_backoff(
+        core,
+        || true,
+        &[Duration::from_millis(1)],
+        move |_, _, _, _| {
+            let fenced_exec = fenced_exec.clone();
+            let fence_core = fence_core.clone();
+            async move {
+                *lock(&fenced_exec) += 1;
+                fence_core.advance_wipe_epoch();
+                OfflineExecResult::Failed("timed out".to_owned())
+            }
+        },
+    )
+    .await;
+    assert_eq!(*lock(&fenced_calls), 1);
+}
+
+#[tokio::test]
+async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
+    let (core, store, app) = sqlite_core();
+    let chat = ChatId::new(ANA);
+    let mut summary = core.blank_chat(&chat);
+    summary.ephemeral_expiration = 60;
+    store.upsert_chat(&summary).unwrap();
+
+    store
+        .enqueue_offline_action(
+            &chat,
+            &OfflineActionKind::SendMessage {
+                message_id: MessageId::new("PURGED-EXP"),
+            },
+            1,
+        )
+        .unwrap();
+    let expired = outgoing::text(&core, &chat, "too late".into(), None, Vec::new()).unwrap();
+    let old_ts = core.effective_now() - 120;
+    store
+        .set_message_timestamp(&chat, &expired.id, old_ts)
+        .unwrap();
+    store
+        .enqueue_offline_action(
+            &chat,
+            &OfflineActionKind::SendMessage {
+                message_id: expired.id.clone(),
+            },
+            2,
+        )
+        .unwrap();
+
+    let live = outgoing::text(&core, &chat, "still fresh".into(), None, Vec::new()).unwrap();
+    let fresh_old_ts = core.effective_now() - 20;
+    store
+        .set_message_timestamp(&chat, &live.id, fresh_old_ts)
+        .unwrap();
+    store
+        .enqueue_offline_action(
+            &chat,
+            &OfflineActionKind::SendMessage {
+                message_id: live.id.clone(),
+            },
+            3,
+        )
+        .unwrap();
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sent_exec = sent.clone();
+    flush_offline_queue_with(core.clone(), || true, move |_, kind, _, _| {
+        let sent = sent_exec.clone();
+        async move {
+            lock(&sent).push(kind);
+            OfflineExecResult::Succeeded
+        }
+    })
+    .await;
+    assert_eq!(
+        *lock(&sent),
+        vec![OfflineActionKind::SendMessage {
+            message_id: live.id.clone()
+        }]
+    );
+    assert!(store.list_offline_actions().unwrap().is_empty());
+    let refreshed = store.get_message(&chat, &live.id).unwrap().unwrap();
+    assert!(refreshed.timestamp > fresh_old_ts);
+    assert_eq!(refreshed.receipt, ReceiptState::Sent);
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                BackendEvent::Error { chat: Some(c), message }
+                    if c == &chat && message == EXPIRED_OFFLINE_SEND_ERROR
+            ))
+            .count(),
+        2
+    );
 }

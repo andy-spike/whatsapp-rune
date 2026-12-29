@@ -580,41 +580,8 @@ pub async fn update_group_participants(
     };
     match result {
         Ok(responses) => {
-            update_group_cache(&core, &chat, |group| match action {
-                GroupParticipantAction::Add => {
-                    for user in &users {
-                        if !group.participants.iter().any(|p| &p.id == user) {
-                            group.participants.push(GroupParticipant {
-                                name: Some(core.name_of(user.as_str())),
-                                id: user.clone(),
-                                is_admin: false,
-                                is_super_admin: false,
-                                wire: None,
-                                label: None,
-                            });
-                        }
-                    }
-                }
-                GroupParticipantAction::Remove => {
-                    group.participants.retain(|p| !users.contains(&p.id));
-                }
-                GroupParticipantAction::Promote => {
-                    for participant in &mut group.participants {
-                        if users.contains(&participant.id) {
-                            participant.is_admin = true;
-                        }
-                    }
-                }
-                GroupParticipantAction::Demote => {
-                    for participant in &mut group.participants {
-                        if users.contains(&participant.id) {
-                            participant.is_admin = false;
-                            participant.is_super_admin = false;
-                        }
-                    }
-                }
-            });
-            let failures = participant_errors(&responses);
+            let failures =
+                apply_participant_change_responses(&core, &chat, action, &users, &responses);
             if !failures.is_empty() {
                 let raw = failures.join(", ");
                 tracing::warn!(failure_count = failures.len(), what, "group participant action reported failures");
@@ -639,4 +606,85 @@ pub async fn update_group_participants(
             );
         }
     }
+}
+
+pub(crate) fn apply_participant_change_responses(
+    core: &Core,
+    chat: &ChatId,
+    action: GroupParticipantAction,
+    users: &[UserId],
+    responses: &[whatsapp_rust::ParticipantChangeResponse],
+) -> Vec<String> {
+    let mut failed = HashSet::new();
+    for response in responses {
+        if let Some(pn) = &response.phone_number {
+            core.learn(&response.jid, pn);
+        }
+        if response.error.is_some() {
+            let wire = response.jid.to_non_ad_string();
+            let canonical = core.canonical(&response.jid, response.phone_number.as_ref());
+            if let Some(pn) = &response.phone_number {
+                failed.insert(pn.to_non_ad_string());
+            }
+            if let Some(alt) = core.swap_user(&wire) {
+                failed.insert(alt);
+            }
+            if let Some(alt) = core.swap_user(&canonical) {
+                failed.insert(alt);
+            }
+            failed.insert(wire);
+            failed.insert(canonical);
+        }
+    }
+    let succeeded_users: Vec<UserId> = users
+        .iter()
+        .filter(|user| {
+            let raw = user.as_str();
+            let canonical = core.canonical_str(raw);
+            let swapped = core.swap_user(raw);
+            !failed.contains(raw)
+                && !failed.contains(&canonical)
+                && swapped.as_deref().is_none_or(|alt| !failed.contains(alt))
+        })
+        .cloned()
+        .collect();
+    if !succeeded_users.is_empty() {
+        update_group_cache(core, chat, |group| match action {
+            GroupParticipantAction::Add => {
+                for user in &succeeded_users {
+                    if !group.participants.iter().any(|p| &p.id == user) {
+                        group.participants.push(GroupParticipant {
+                            name: Some(core.name_of(user.as_str())),
+                            id: user.clone(),
+                            is_admin: false,
+                            is_super_admin: false,
+                            wire: None,
+                            label: None,
+                        });
+                    }
+                }
+            }
+            GroupParticipantAction::Remove => {
+                group
+                    .participants
+                    .retain(|p| !succeeded_users.contains(&p.id));
+            }
+            GroupParticipantAction::Promote => {
+                for participant in &mut group.participants {
+                    if succeeded_users.contains(&participant.id) {
+                        participant.is_admin = true;
+                    }
+                }
+            }
+            GroupParticipantAction::Demote => {
+                for participant in &mut group.participants {
+                    if succeeded_users.contains(&participant.id) {
+                        participant.is_admin = false;
+                        participant.is_super_admin = false;
+                    }
+                }
+            }
+        });
+    }
+    participant_errors(responses)
 }

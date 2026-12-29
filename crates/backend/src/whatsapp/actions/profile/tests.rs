@@ -128,3 +128,66 @@ pub async fn own_profile_mutations_guard_offline_and_validate_inputs() {
     );
     assert!(store.list_contacts().unwrap().is_empty());
 }
+
+#[test]
+pub fn merge_contact_info_fields_preserves_concurrent_avatar_and_name() {
+    let (core, store, app) = core_with_store();
+    let user = UserId::new("15550001111@s.whatsapp.net");
+    let stale = ContactInfo {
+        id: user.clone(),
+        name: Some("Old Name".into()),
+        push_name: Some("Old Push".into()),
+        phone: Some("15550001111".into()),
+        about: Some("Old About".into()),
+        avatar_path: None,
+        username: Some("old_handle".into()),
+    };
+    let concurrent_avatar = PathBuf::from("/tmp/new-avatar.jpg");
+    store
+        .upsert_contact(&ContactInfo {
+            id: user.clone(),
+            name: Some("Fresh Name".into()),
+            push_name: Some("Fresh Push".into()),
+            phone: Some("15550001111".into()),
+            about: Some("Keep Me".into()),
+            avatar_path: Some(concurrent_avatar.clone()),
+            username: Some("keep_handle".into()),
+        })
+        .unwrap();
+
+    merge_contact_info_fields(
+        &core,
+        &user,
+        stale,
+        Some("New About".into()),
+        Some("  ".into()),
+    );
+    let saved = store.get_contact(&user).unwrap().unwrap();
+    assert_eq!(saved.name.as_deref(), Some("Fresh Name"));
+    assert_eq!(saved.push_name.as_deref(), Some("Fresh Push"));
+    assert_eq!(saved.avatar_path, Some(concurrent_avatar));
+    assert_eq!(saved.about.as_deref(), Some("New About"));
+    assert_eq!(saved.username.as_deref(), Some("keep_handle"));
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ContactInfoLoaded(c)
+            if c.name.as_deref() == Some("Fresh Name")
+                && c.about.as_deref() == Some("New About")
+                && c.username.as_deref() == Some("keep_handle")
+    )));
+}
+
+#[cfg(unix)]
+#[test]
+pub fn save_own_avatar_writes_private_atomic_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (core, _, _) = core_with_store();
+    let user = UserId::new("15550000000@s.whatsapp.net");
+    let path = save_own_avatar(&core, &user, b"jpeg-bytes").expect("saved avatar");
+    assert_eq!(std::fs::read(&path).unwrap(), b"jpeg-bytes");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let _ = std::fs::remove_file(&path);
+}

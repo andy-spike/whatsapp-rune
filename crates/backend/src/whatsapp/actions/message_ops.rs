@@ -78,9 +78,13 @@ pub(crate) fn apply_react_result(
                 sender_id: own_sender,
                 sender_name: Some("You".to_owned()),
             };
-            let updated =
-                (core.checked(core.store.set_reaction(&chat, id, &reaction)) == Some(true))
-                    .then_some(chat);
+            let updated = (core.checked(core.store.set_reaction_at(
+                &chat,
+                id,
+                &reaction,
+                core.effective_now(),
+            )) == Some(true))
+                .then_some(chat);
             (None, updated)
         }
     };
@@ -220,7 +224,13 @@ pub(crate) fn apply_edit_result(
             },
         ) {
             (Some((chat, code)), None)
-        } else if core.checked(core.store.update_body(&chat, id, text)) == Some(true) {
+        } else if core.checked(core.store.update_body_at(
+            &chat,
+            id,
+            text,
+            core.effective_now(),
+        )) == Some(true)
+        {
             let _ = core.checked(core.store.set_raw_message(&chat, id, encoded_raw));
             (None, Some(chat))
         } else {

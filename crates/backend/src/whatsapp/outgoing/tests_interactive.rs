@@ -625,3 +625,134 @@ fn legacy_list_selection_is_blocked_while_sending_and_allowed_again_after_succes
     assert_ne!(second.id, third.id);
     assert_eq!(fx.store.list_messages(&fx.chat, None, 50).unwrap().len(), 4);
 }
+
+#[test]
+fn forward_blocks_view_once_and_sanitizes_cloned_kind() {
+    let fx = fixture(Vec::new());
+    let dest = ChatId::new("15550009999@s.whatsapp.net");
+    fx.store.upsert_chat(&fx.core.blank_chat(&dest)).unwrap();
+    let raw = wa::Message::text("secret").encode_to_vec();
+
+    let mut vo = fx.store.get_message(&fx.chat, &fx.original).unwrap().unwrap();
+    vo.id = MessageId::new("VO-1");
+    vo.view_once = true;
+    vo.kind = MessageKind::Text("secret".into());
+    fx.store.upsert_message(&vo).unwrap();
+    fx.store.set_raw_message(&fx.chat, &vo.id, &raw).unwrap();
+    let _ = fx.events();
+    assert!(forward(&fx.core, &fx.chat, &[vo.id.clone()], std::slice::from_ref(&dest)).is_empty());
+    assert!(fx.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. }
+            if message == "View-once messages cannot be forwarded"
+    )));
+
+    let mut poll = vo.clone();
+    poll.id = MessageId::new("POLL-FWD");
+    poll.view_once = false;
+    poll.kind = MessageKind::Poll {
+        question: "Pick".into(),
+        options: vec![crate::domain::PollOption { name: "A".into() }],
+        selectable_count: 1,
+        is_quiz: false,
+        correct_option: None,
+        votes: vec![crate::domain::PollVote {
+            voter_id: UserId::new("15550001234@s.whatsapp.net"),
+            voter_name: Some("Ana".into()),
+            selected: vec!["A".into()],
+            timestamp: 10,
+        }],
+    };
+    fx.store.upsert_message(&poll).unwrap();
+    fx.store.set_raw_message(&fx.chat, &poll.id, &raw).unwrap();
+
+    let mut evt = poll.clone();
+    evt.id = MessageId::new("EVT-FWD");
+    evt.kind = MessageKind::Event {
+        name: "Meet".into(),
+        description: None,
+        start_time: 100,
+        end_time: None,
+        location_name: None,
+        location_address: None,
+        join_link: None,
+        canceled: false,
+        extra_guests_allowed: false,
+        responses: vec![crate::domain::EventRsvp {
+            user_id: UserId::new("15550001234@s.whatsapp.net"),
+            user_name: Some("Ana".into()),
+            status: crate::domain::EventRsvpStatus::Going,
+            extra_guests: 0,
+            timestamp: 10,
+        }],
+    };
+    fx.store.upsert_message(&evt).unwrap();
+    fx.store.set_raw_message(&fx.chat, &evt.id, &raw).unwrap();
+
+    let mut img_local = poll.clone();
+    img_local.id = MessageId::new("IMG-LOCAL");
+    img_local.kind = MessageKind::Image {
+        media: MediaMeta {
+            mime_type: "image/jpeg".into(),
+            local_path: Some(PathBuf::from("/tmp/img.jpg")),
+            status: MediaStatus::Failed("boom".into()),
+            ..MediaMeta::default()
+        },
+        caption: None,
+    };
+    fx.store.upsert_message(&img_local).unwrap();
+    fx.store.set_raw_message(&fx.chat, &img_local.id, &raw).unwrap();
+
+    let mut img_remote = poll;
+    img_remote.id = MessageId::new("IMG-REMOTE");
+    img_remote.kind = MessageKind::Image {
+        media: MediaMeta {
+            mime_type: "image/jpeg".into(),
+            local_path: None,
+            status: MediaStatus::Downloading(0.5),
+            ..MediaMeta::default()
+        },
+        caption: None,
+    };
+    fx.store.upsert_message(&img_remote).unwrap();
+    fx.store.set_raw_message(&fx.chat, &img_remote.id, &raw).unwrap();
+
+    let deliveries = forward(
+        &fx.core,
+        &fx.chat,
+        &[
+            MessageId::new("POLL-FWD"),
+            MessageId::new("EVT-FWD"),
+            MessageId::new("IMG-LOCAL"),
+            MessageId::new("IMG-REMOTE"),
+        ],
+        std::slice::from_ref(&dest),
+    );
+    assert_eq!(deliveries.len(), 4);
+    match fx.store.get_message(&dest, &deliveries[0].id).unwrap().unwrap().kind {
+        MessageKind::Poll { votes, .. } => assert!(votes.is_empty()),
+        other => panic!("expected poll, got {other:?}"),
+    }
+    match fx.store.get_message(&dest, &deliveries[1].id).unwrap().unwrap().kind {
+        MessageKind::Event { responses, .. } => assert!(responses.is_empty()),
+        other => panic!("expected event, got {other:?}"),
+    }
+    match fx.store.get_message(&dest, &deliveries[2].id).unwrap().unwrap().kind {
+        MessageKind::Image { media, .. } => assert_eq!(media.status, MediaStatus::Ready),
+        other => panic!("expected image, got {other:?}"),
+    }
+    match fx.store.get_message(&dest, &deliveries[3].id).unwrap().unwrap().kind {
+        MessageKind::Image { media, .. } => assert_eq!(media.status, MediaStatus::NotDownloaded),
+        other => panic!("expected image, got {other:?}"),
+    }
+}
+
+#[test]
+fn upload_memory_permits_round_up_and_clamp() {
+    assert_eq!(upload_memory_permits_for(0), 1);
+    assert_eq!(upload_memory_permits_for(1), 1);
+    assert_eq!(upload_memory_permits_for(1_048_576), 1);
+    assert_eq!(upload_memory_permits_for(1_048_577), 2);
+    assert_eq!(upload_memory_permits_for(512 * 1_048_576), 512);
+    assert_eq!(upload_memory_permits_for(1024 * 1_048_576), 512);
+}

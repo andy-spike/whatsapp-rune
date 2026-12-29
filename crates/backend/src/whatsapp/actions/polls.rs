@@ -210,16 +210,36 @@ pub async fn vote_poll(
         );
         return;
     }
-    let chat = core.resolve_merged(&chat);
-    let mut kind = message.kind.clone();
-    if kind.apply_poll_vote(PollVote {
-        voter_id: UserId::new(core.own().id()),
-        voter_name: Some("You".to_owned()),
-        selected,
-        timestamp: now(),
-    }) && core.checked(core.store.update_message_kind(&chat, &message_id, &kind)) == Some(true)
-    {
-        core.emit_message(&chat, &message_id);
+    apply_local_poll_vote(&core, &chat, &message_id, selected);
+}
+
+pub(crate) fn apply_local_poll_vote(
+    core: &Core,
+    chat: &ChatId,
+    message_id: &MessageId,
+    selected: Vec<String>,
+) {
+    let updated = {
+        let _guard = lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(fresh) = core.get_message(&chat, message_id) else {
+            return;
+        };
+        let mut kind = fresh.kind;
+        if kind.apply_poll_vote(PollVote {
+            voter_id: UserId::new(core.own().id()),
+            voter_name: Some("You".to_owned()),
+            selected,
+            timestamp: now(),
+        }) && core.checked(core.store.update_message_kind(&chat, message_id, &kind)) == Some(true)
+        {
+            Some(chat)
+        } else {
+            None
+        }
+    };
+    if let Some(chat) = updated {
+        core.emit_message(&chat, message_id);
     }
 }
 
@@ -420,18 +440,40 @@ pub async fn respond_event(
         );
         return;
     }
-    let chat = core.resolve_merged(&chat);
-    let extra_guests = normalized_event_extra_guests(&message.kind, status, extra_guests);
-    let mut kind = message.kind.clone();
-    if kind.apply_event_rsvp(EventRsvp {
-        user_id: UserId::new(core.own().id()),
-        user_name: Some("You".to_owned()),
-        status,
-        extra_guests,
-        timestamp: now(),
-    }) && core.checked(core.store.update_message_kind(&chat, &message_id, &kind)) == Some(true)
-    {
-        core.emit_message(&chat, &message_id);
+    apply_local_event_rsvp(&core, &chat, &message_id, status, extra_guests);
+}
+
+pub(crate) fn apply_local_event_rsvp(
+    core: &Core,
+    chat: &ChatId,
+    message_id: &MessageId,
+    status: EventRsvpStatus,
+    requested_extra_guests: u32,
+) {
+    let updated = {
+        let _guard = lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(fresh) = core.get_message(&chat, message_id) else {
+            return;
+        };
+        let extra_guests =
+            normalized_event_extra_guests(&fresh.kind, status, requested_extra_guests);
+        let mut kind = fresh.kind;
+        if kind.apply_event_rsvp(EventRsvp {
+            user_id: UserId::new(core.own().id()),
+            user_name: Some("You".to_owned()),
+            status,
+            extra_guests,
+            timestamp: now(),
+        }) && core.checked(core.store.update_message_kind(&chat, message_id, &kind)) == Some(true)
+        {
+            Some(chat)
+        } else {
+            None
+        }
+    };
+    if let Some(chat) = updated {
+        core.emit_message(&chat, message_id);
     }
 }
 

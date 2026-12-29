@@ -279,6 +279,73 @@ pub fn status_extension(mime: &str) -> &'static str {
     }
 }
 
+pub(crate) struct StagedStatusCleanup {
+    paths: Vec<PathBuf>,
+    armed: bool,
+}
+
+impl StagedStatusCleanup {
+    fn new() -> Self {
+        Self {
+            paths: Vec::new(),
+            armed: true,
+        }
+    }
+
+    fn track(&mut self, path: PathBuf) {
+        self.paths.push(path);
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagedStatusCleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for path in &self.paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub(crate) async fn stage_status_media(
+    core: &Core,
+    local_id: &MessageId,
+    extension: &str,
+    bytes: Vec<u8>,
+    thumbnail: Option<&[u8]>,
+) -> (Option<PathBuf>, Option<PathBuf>, StagedStatusCleanup) {
+    let mut cleanup = StagedStatusCleanup::new();
+    let media_path = core.status_media_path(local_id, extension);
+    cleanup.track(media_path.clone());
+    let cached = if write_file_private_atomic_async(media_path.clone(), bytes)
+        .await
+        .is_ok()
+    {
+        Some(media_path)
+    } else {
+        None
+    };
+    let mut thumbnail_path = None;
+    if let (Some(cached), Some(thumb_bytes)) = (cached.as_ref(), thumbnail)
+        && !thumb_bytes.is_empty()
+    {
+        let thumb_path = cached.with_extension("thumb.jpg");
+        cleanup.track(thumb_path.clone());
+        if write_file_private_atomic_async(thumb_path.clone(), thumb_bytes.to_vec())
+            .await
+            .is_ok()
+        {
+            thumbnail_path = Some(thumb_path);
+        }
+    }
+    (cached, thumbnail_path, cleanup)
+}
+
 pub async fn post_media_status(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -400,23 +467,14 @@ pub async fn post_media_status(
             extension,
         )
     };
-    let cached = core.status_media_path(&local_id, &extension);
-    let cached = if tokio::fs::create_dir_all(&core.media_dir).await.is_ok()
-        && tokio::fs::write(&cached, &bytes).await.is_ok()
-    {
-        Some(cached)
-    } else {
-        None
-    };
-    let mut thumbnail_path = None;
-    if let (Some(cached), Some(thumb_bytes)) = (cached.as_ref(), thumbnail.as_ref())
-        && !thumb_bytes.is_empty()
-    {
-        let thumb_path = cached.with_extension("thumb.jpg");
-        if tokio::fs::write(&thumb_path, thumb_bytes).await.is_ok() {
-            thumbnail_path = Some(thumb_path);
-        }
-    }
+    let (cached, thumbnail_path, mut cleanup) = stage_status_media(
+        &core,
+        &local_id,
+        &extension,
+        bytes.clone(),
+        thumbnail.as_deref(),
+    )
+    .await;
     let upload_type = if is_image {
         MediaType::Image
     } else {
@@ -567,6 +625,7 @@ pub async fn post_media_status(
         .checked(core.store.upsert_status(&item, Some(&raw)))
         .is_some()
     {
+        cleanup.disarm();
         load_statuses(&core);
         status_toast(&core, "Status posted", false);
     }

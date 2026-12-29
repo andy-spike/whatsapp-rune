@@ -678,3 +678,35 @@ fn sticker_sound_sidecars_are_deleted_when_sticker_is_cleared_and_kept_when_shar
     assert!(!shared_sound.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn delete_storage_media_resolves_merged_chat_ids() {
+    let (core, store, app, dir, media_dir) = rig("merged-delete");
+    let pn = ChatId::new("15550001111@s.whatsapp.net");
+    let lid = ChatId::new("111222333@lid");
+    store.upsert_chat(&summary(&pn.0, "Ana", false)).unwrap();
+    store.upsert_lid_pn(&lid.0, &pn.0).unwrap();
+    core.learn(
+        &crate::whatsapp::jid::parse(&lid.0).unwrap(),
+        &crate::whatsapp::jid::parse(&pn.0).unwrap(),
+    );
+    let file = write_file(&media_dir, "merged.bin", 64);
+    store
+        .upsert_message(&media_item(&pn.0, "m1", 10, &file, None, "merged"))
+        .unwrap();
+    store
+        .set_raw_message(&pn, &MessageId::new("m1"), b"raw")
+        .unwrap();
+    actions::delete_storage_media(
+        &core,
+        vec![StorageMediaRef {
+            chat_id: lid,
+            path: file.clone(),
+        }],
+    );
+    let events = drain(&app);
+    let (chat, deleted, freed, skipped) = deleted_event(&events);
+    assert_eq!((chat, deleted, freed, skipped), (Some(pn), 1, 64, 0));
+    assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -8,15 +8,39 @@ pub async fn joined_group(core: Arc<Core>, client: Arc<Client>, chat: ChatId, jo
     core.add_joined_group(&chat, None, joined_at);
 }
 
+pub(crate) fn merge_contact_info_fields(
+    core: &Core,
+    user: &UserId,
+    fallback: ContactInfo,
+    about: Option<String>,
+    username: Option<String>,
+) {
+    let merged = {
+        let _guard = lock(&core.writes);
+        let mut fresh = core.contact(user.as_str()).unwrap_or(fallback);
+        fresh.about = about.or(fresh.about);
+        if let Some(username) = username
+            && !username.trim().is_empty()
+        {
+            fresh.username = Some(username);
+        }
+        core.checked(core.store.upsert_contact(&fresh))
+            .map(|()| fresh)
+    };
+    if let Some(contact) = merged {
+        core.emit(BackendEvent::ContactInfoLoaded(contact));
+    }
+}
+
 pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: UserId) {
-    let mut contact = core.contact(user.as_str()).unwrap_or_else(|| ContactInfo {
+    let contact = core.contact(user.as_str()).unwrap_or_else(|| ContactInfo {
         id: user.clone(),
         name: None,
         push_name: None,
         phone: jid::phone_of(user.as_str()),
         about: None,
         avatar_path: None,
-    username: None,
+        username: None,
     });
     core.emit(BackendEvent::ContactInfoLoaded(contact.clone()));
     let (Some(client), Ok(address)) = (client, jid_of(user.as_str())) else {
@@ -31,15 +55,13 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
             let Some(info) = found.into_values().next() else {
                 return;
             };
-            contact.about = info.status.or(contact.about);
-            if let Some(username) = info.username {
-                let username = username.to_string();
-                if !username.trim().is_empty() {
-                    contact.username = Some(username);
-                }
-            }
-            core.checked(core.store.upsert_contact(&contact));
-            core.emit(BackendEvent::ContactInfoLoaded(contact));
+            merge_contact_info_fields(
+                &core,
+                &user,
+                contact,
+                info.status,
+                info.username.map(|u| u.to_string()),
+            );
         }
         Err(error) => {
             let redacted = crate::diagnostics::redact(&error.to_string());
@@ -86,6 +108,40 @@ pub const GROUP_INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 pub const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
 
 pub static AVATAR_PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn write_file_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent")
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let seq = AVATAR_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("file"));
+    let temp = parent.join(format!(".{name}.{}.{seq}.part", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+pub(crate) async fn write_file_private_atomic_async(
+    path: PathBuf,
+    bytes: Vec<u8>,
+) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || write_file_private_atomic(&path, &bytes))
+        .await
+        .map_err(std::io::Error::other)?
+}
 
 pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, full: bool) -> bool {
     let raw = chat.as_str();
@@ -153,29 +209,13 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
                 );
                 return false;
             }
-            if let Some(parent) = path.parent()
-                && let Err(error) = tokio::fs::create_dir_all(parent).await
-            {
-                let redacted = crate::diagnostics::redact(&error.to_string());
-                tracing::warn!(error = %redacted, "could not create avatar cache directory");
-                return false;
-            }
-            let seq = AVATAR_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let partial = path.with_extension(format!("{seq}.part"));
-            if let Err(error) = tokio::fs::write(&partial, &response.body).await {
-                let _ = tokio::fs::remove_file(&partial).await;
-                let redacted = crate::diagnostics::redact(&error.to_string());
-                tracing::warn!(error = %redacted, "could not write avatar cache file");
-                return false;
-            }
-            if let Err(error) = tokio::fs::rename(&partial, &path).await {
-                let _ = tokio::fs::remove_file(&partial).await;
+            if let Err(error) = write_file_private_atomic_async(path.clone(), response.body).await {
                 if path.is_file() {
                     finish(path);
                     return true;
                 }
                 let redacted = crate::diagnostics::redact(&error.to_string());
-                tracing::warn!(error = %redacted, "could not finalize avatar cache file");
+                tracing::warn!(error = %redacted, "could not write avatar cache file");
                 return false;
             }
             finish(path);
@@ -328,9 +368,7 @@ pub fn apply_own_about(core: &Core, id: &UserId, about: Option<&str>) {
 
 pub fn save_own_avatar(core: &Core, id: &UserId, bytes: &[u8]) -> Option<PathBuf> {
     let path = core.avatar_path(&ChatId::new(id.0.clone()), "own-profile");
-    let parent = path.parent()?;
-    std::fs::create_dir_all(parent).ok()?;
-    std::fs::write(&path, bytes).ok()?;
+    write_file_private_atomic(&path, bytes).ok()?;
     Some(path)
 }
 

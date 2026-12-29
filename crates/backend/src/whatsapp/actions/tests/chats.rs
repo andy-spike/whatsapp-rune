@@ -144,17 +144,21 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
         BackendEvent::Toast { message, is_error: false }
             if message == "Chat cleared locally — will sync when connected"
     )));
+    let queued_clear = rig.store.list_offline_actions().unwrap();
     assert_eq!(
-        rig.store
-            .list_offline_actions()
-            .unwrap()
-            .into_iter()
-            .map(|item| item.kind)
+        queued_clear
+            .iter()
+            .map(|item| item.kind.clone())
             .collect::<Vec<_>>(),
         vec![crate::storage::OfflineActionKind::ClearChat {
             delete_starred: false
         }]
     );
+    let clear_range = queued_clear[0].message_range.as_ref().expect("clear range");
+    assert_eq!(clear_range.last_message_timestamp, now - 10);
+    assert_eq!(clear_range.messages.len(), 1);
+    assert_eq!(clear_range.messages[0].message_id, MessageId::new("plain"));
+    assert!(!clear_range.messages[0].from_me);
 
     actions::clear_chat(rig.core.clone(), None, chat_id.clone(), true).await;
     let events = rig.events();
@@ -578,12 +582,11 @@ async fn delete_chat_offline_warns_about_active_scheduled_messages_only() {
         BackendEvent::Toast { message, is_error: false }
             if message == "Chat deleted locally — will sync when connected"
     )));
+    let queued_delete = store.list_offline_actions().unwrap();
     assert_eq!(
-        store
-            .list_offline_actions()
-            .unwrap()
-            .into_iter()
-            .map(|item| item.kind)
+        queued_delete
+            .iter()
+            .map(|item| item.kind.clone())
             .collect::<Vec<_>>(),
         vec![
             crate::storage::OfflineActionKind::CancelScheduled {
@@ -593,8 +596,39 @@ async fn delete_chat_offline_warns_about_active_scheduled_messages_only() {
             crate::storage::OfflineActionKind::DeleteChat,
         ]
     );
+    assert!(queued_delete[1].message_range.is_none());
     events.clear();
 
+    let mut sys_summary = core.blank_chat(&rejected_chat);
+    sys_summary.last_message_ts = 1_700_000_050;
+    store.upsert_chat(&sys_summary).unwrap();
+    store
+        .upsert_message(&MessageItem {
+            id: MessageId::new("SYS-1"),
+            chat_id: rejected_chat.clone(),
+            sender_id: UserId::new(BOB),
+            sender_name: "Bob".into(),
+            outgoing: false,
+            timestamp: 1_700_000_040,
+            seq: 0,
+            kind: MessageKind::System("joined".into()),
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            ephemeral_start: 0,
+            link_preview: None,
+            label_ids: Vec::new(),
+        })
+        .unwrap();
     actions::delete_chat(core, None, rejected_chat.clone()).await;
     assert!(store.get_chat(&rejected_chat).unwrap().is_none());
     assert!(
@@ -613,22 +647,12 @@ async fn delete_chat_offline_warns_about_active_scheduled_messages_only() {
         BackendEvent::Toast { message, is_error: false }
             if message == "Chat deleted locally — will sync when connected"
     )));
-    assert_eq!(
-        store
-            .list_offline_actions()
-            .unwrap()
-            .into_iter()
-            .map(|item| item.kind)
-            .collect::<Vec<_>>(),
-        vec![
-            crate::storage::OfflineActionKind::CancelScheduled {
-                message_id: MessageId::new("SCHED-1"),
-                reveal_key_id: "rk-1".into(),
-            },
-            crate::storage::OfflineActionKind::DeleteChat,
-            crate::storage::OfflineActionKind::DeleteChat,
-        ]
-    );
+    let queued_after = store.list_offline_actions().unwrap();
+    assert_eq!(queued_after.len(), 3);
+    let del_range = queued_after[2].message_range.as_ref().expect("delete range");
+    assert_eq!(del_range.last_message_timestamp, 1_700_000_050);
+    assert_eq!(del_range.last_system_message_timestamp, Some(1_700_000_040));
+    assert_eq!(del_range.messages[0].message_id, MessageId::new("SYS-1"));
 }
 
 #[tokio::test]
@@ -689,6 +713,9 @@ async fn offline_mark_read_and_mark_unread_persist_across_core_restart() {
     assert_eq!(persisted_reads.len(), 1);
     assert_eq!(persisted_reads[0].chat_id, chat);
     assert_eq!(persisted_reads[0].message_ids, vec!["UR1".to_owned()]);
+    let read_range = persisted_reads[0].message_range.as_ref().expect("read range");
+    assert_eq!(read_range.last_message_timestamp, 1_700_000_000);
+    assert_eq!(read_range.messages[0].message_id, MessageId::new("UR1"));
 
     actions::mark_unread(restarted.clone(), None, chat.clone()).await;
     assert!(store.is_marked_unread(&chat).unwrap());

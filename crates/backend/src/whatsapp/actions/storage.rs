@@ -60,6 +60,7 @@ fn build_entries(core: &Core, refs: Vec<crate::domain::MediaReference>, root: &P
     }
     let mut groups: BTreeMap<(String, String), Group> = BTreeMap::new();
     for reference in refs {
+        let chat_id = core.resolve_merged(&reference.chat_id);
         let Some(path) = reference.local_path else {
             continue;
         };
@@ -67,7 +68,7 @@ fn build_entries(core: &Core, refs: Vec<crate::domain::MediaReference>, root: &P
             continue;
         };
         let _ = canonical;
-        let key = (reference.chat_id.0.clone(), path.to_string_lossy().into_owned());
+        let key = (chat_id.0.clone(), path.to_string_lossy().into_owned());
         match groups.get_mut(&key) {
             Some(group) => {
                 group.irreplaceable |= reference.irreplaceable;
@@ -77,7 +78,7 @@ fn build_entries(core: &Core, refs: Vec<crate::domain::MediaReference>, root: &P
                 groups.insert(
                     key,
                     Group {
-                        chat_id: reference.chat_id,
+                        chat_id,
                         path,
                         size_bytes: size,
                         irreplaceable: reference.irreplaceable,
@@ -325,7 +326,8 @@ pub fn delete_storage_media(core: &Core, items: Vec<StorageMediaRef>) {
     let mut skipped = 0u32;
     let mut seen_items: HashSet<(String, PathBuf)> = HashSet::new();
     for item in items {
-        if !seen_items.insert((item.chat_id.0.clone(), item.path.clone())) {
+        let chat = core.resolve_merged(&item.chat_id);
+        if !seen_items.insert((chat.0.clone(), item.path.clone())) {
             continue;
         }
         if canonical_cache_file(&root, &item.path).is_none() {
@@ -333,8 +335,8 @@ pub fn delete_storage_media(core: &Core, items: Vec<StorageMediaRef>) {
             continue;
         }
         by_chat
-            .entry(item.chat_id.0.clone())
-            .or_insert_with(|| (item.chat_id.clone(), HashSet::new()))
+            .entry(chat.0.clone())
+            .or_insert_with(|| (chat, HashSet::new()))
             .1
             .insert(item.path);
     }

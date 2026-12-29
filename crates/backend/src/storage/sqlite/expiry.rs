@@ -131,16 +131,18 @@ pub(super) fn path_referenced(
         let found: bool = conn.prepare_cached(sql)?.query_row(params, |row| row.get(0))?;
         Ok(found)
     };
-    let (sql_local, sql_thumb, sql_link) = match exclude {
+    let (sql_local, sql_thumb, sql_link, sql_order) = match exclude {
         Some(_) => (
             "SELECT EXISTS(SELECT 1 FROM messages WHERE media_local_path = ?1 AND NOT (chat_id = ?2 AND id = ?3))",
             "SELECT EXISTS(SELECT 1 FROM messages WHERE media_thumbnail_path = ?1 AND NOT (chat_id = ?2 AND id = ?3))",
             "SELECT EXISTS(SELECT 1 FROM messages WHERE link_preview_json IS NOT NULL AND json_extract(link_preview_json, '$.thumbnail_path') = ?1 AND NOT (chat_id = ?2 AND id = ?3))",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE kind_json LIKE '%\"Order\"%' AND json_extract(kind_json, '$.Order.thumbnail_path') = ?1 AND NOT (chat_id = ?2 AND id = ?3))",
         ),
         None => (
             "SELECT EXISTS(SELECT 1 FROM messages WHERE media_local_path = ?1)",
             "SELECT EXISTS(SELECT 1 FROM messages WHERE media_thumbnail_path = ?1)",
             "SELECT EXISTS(SELECT 1 FROM messages WHERE link_preview_json IS NOT NULL AND json_extract(link_preview_json, '$.thumbnail_path') = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE kind_json LIKE '%\"Order\"%' AND json_extract(kind_json, '$.Order.thumbnail_path') = ?1)",
         ),
     };
     let sql_status = "SELECT EXISTS(
@@ -158,7 +160,7 @@ pub(super) fn path_referenced(
             if check(sql_local, &local_params)? || check(sql_thumb, &local_params)? {
                 return Ok(true);
             }
-            if check(sql_link, &local_params)? {
+            if check(sql_link, &local_params)? || check(sql_order, &local_params)? {
                 return Ok(true);
             }
             let path_params: [&dyn rusqlite::ToSql; 1] = [&text];
@@ -169,7 +171,7 @@ pub(super) fn path_referenced(
             if check(sql_local, &link_params)? || check(sql_thumb, &link_params)? {
                 return Ok(true);
             }
-            if check(sql_link, &link_params)? {
+            if check(sql_link, &link_params)? || check(sql_order, &link_params)? {
                 return Ok(true);
             }
             check(sql_status, &link_params)
@@ -642,5 +644,24 @@ mod tests {
         assert!(!store
             .media_path_referenced_any(std::path::Path::new("/cache/status/none.jpg"))
             .unwrap());
+    }
+
+    #[test]
+    fn media_reference_check_detects_order_thumbnail_path() {
+        let store = store();
+        let order_thumb = std::path::Path::new("/cache/media/order.thumb.jpg");
+        let order = message(
+            "ord1",
+            10,
+            MessageKind::Order(OrderCard {
+                order_id: "o1".into(),
+                thumbnail_path: Some(order_thumb.to_path_buf()),
+                ..Default::default()
+            }),
+        );
+        store.upsert_message(&order).unwrap();
+        assert!(store.media_path_referenced_any(order_thumb).unwrap());
+        assert!(store.media_path_referenced(&c(), &m("other"), order_thumb).unwrap());
+        assert!(!store.media_path_referenced(&c(), &m("ord1"), order_thumb).unwrap());
     }
 }

@@ -313,6 +313,17 @@ pub trait ChatStore: Send + Sync {
         let _ = edited_at;
         self.update_body(chat, id, body)
     }
+    fn restore_message_body(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        body: &str,
+        edited: bool,
+        edited_at: i64,
+    ) -> Result<bool> {
+        let _ = (chat, id, body, edited, edited_at);
+        Ok(false)
+    }
     fn get_message_edited_at(&self, chat: &ChatId, id: &MessageId) -> Result<Option<i64>> {
         let _ = (chat, id);
         Ok(None)
@@ -387,6 +398,7 @@ pub trait ChatStore: Send + Sync {
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool>;
     fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool>;
     fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
+    fn scrub_opened_view_once_messages(&self) -> Result<usize> { Ok(0) }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool>;
     fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>>;
     fn set_message_secret(&self, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool>;
@@ -721,6 +733,11 @@ pub trait ChatStore: Send + Sync {
 
     fn set_clock_offset_secs(&self, offset: i64) {
         let _ = offset;
+    }
+    fn effective_now(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs() as i64)
     }
 
     fn clear_account_data(&self) -> Result<()>;

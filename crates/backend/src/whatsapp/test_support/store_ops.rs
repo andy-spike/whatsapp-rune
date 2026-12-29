@@ -601,4 +601,89 @@ impl MemStore {
         self.data().quick_replies.remove(id);
         Ok(())
     }
+    pub(crate) fn restore_message_body_impl(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        body: &str,
+        edited: bool,
+        edited_at: i64,
+    ) -> Result<bool> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        let Some(msg) = data.messages.get_mut(&key) else {
+            return Ok(false);
+        };
+        match &mut msg.kind {
+            MessageKind::Text(text) => body.clone_into(text),
+            MessageKind::Image { caption, .. }
+            | MessageKind::Video { caption, .. }
+            | MessageKind::Document { caption, .. } => {
+                *caption = (!body.is_empty()).then(|| body.to_owned());
+            }
+            _ => return Ok(true),
+        }
+        msg.edited = edited;
+        data.edited_at.insert(key, edited_at);
+        Ok(true)
+    }
+    pub(crate) fn mark_view_once_opened_impl(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        let Some(msg) = data.messages.get_mut(&key) else {
+            return Ok(false);
+        };
+        msg.view_once_opened = true;
+        msg.link_preview = None;
+        if let Some(media) = msg.kind.media_mut() {
+            media.local_path = None;
+            media.thumbnail_path = None;
+            media.status = MediaStatus::DeletedPermanently;
+        }
+        data.raw.remove(&key);
+        data.media_sha256.remove(&key);
+        Ok(true)
+    }
+    pub(crate) fn scrub_opened_view_once_messages_impl(&self) -> Result<usize> {
+        let mut data = self.data();
+        let super::store_data::Data {
+            messages,
+            raw,
+            media_sha256,
+            ..
+        } = &mut *data;
+        let mut keys = Vec::new();
+        for (key, msg) in messages.iter_mut() {
+            if !(msg.view_once && msg.view_once_opened) {
+                continue;
+            }
+            let media_dirty = msg.kind.media().is_some_and(|media| {
+                media.local_path.is_some() || media.thumbnail_path.is_some()
+            });
+            let dirty = media_dirty
+                || msg.link_preview.is_some()
+                || raw.contains_key(key)
+                || media_sha256.contains_key(key);
+            if dirty {
+                msg.link_preview = None;
+                if let Some(media) = msg.kind.media_mut() {
+                    media.local_path = None;
+                    media.thumbnail_path = None;
+                    media.status = MediaStatus::DeletedPermanently;
+                }
+                keys.push(key.clone());
+            }
+        }
+        for key in &keys {
+            raw.remove(key);
+            media_sha256.remove(key);
+        }
+        Ok(keys.len())
+    }
+    pub(crate) fn effective_now_impl(&self) -> i64 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        now.saturating_add(self.data().clock_offset_secs).max(0)
+    }
 }

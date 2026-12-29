@@ -1,5 +1,6 @@
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -12,8 +13,17 @@ use crate::storage::{AccountOwner, Result, StorageError};
 pub struct SqliteChatStore {
     read_conn: Option<Mutex<Connection>>,
     conn: Mutex<Connection>,
+    pub(super) backup_lock: Mutex<()>,
+    pub(super) wipe_gen: AtomicU64,
     pub(super) test_now: std::sync::atomic::AtomicI64,
     pub(super) clock_offset_secs: std::sync::atomic::AtomicI64,
+}
+
+fn map_corrupt(err: StorageError) -> StorageError {
+    match err {
+        StorageError::Database(db_err) => backup::map_corrupt_error(db_err),
+        other => other,
+    }
 }
 
 impl SqliteChatStore {
@@ -40,14 +50,13 @@ impl SqliteChatStore {
                 Err(error) => return Err(error.into()),
             }
         }
+        let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         backup::verify_sqlite_header(path)?;
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        let version = migrations::check_version(&conn).map_err(|err| match err {
-            StorageError::Database(db_err) => backup::map_corrupt_error(db_err),
-            other => other,
-        })?;
-        if version > 0 {
+        let conn = Connection::open(path).map_err(backup::map_corrupt_error)?;
+        conn.busy_timeout(Duration::from_millis(5000))
+            .map_err(backup::map_corrupt_error)?;
+        let version = migrations::check_version(&conn).map_err(map_corrupt)?;
+        if file_len > 0 {
             backup::quick_check_connection(&conn)?;
         }
         if migrations::is_pending(version) {
@@ -56,18 +65,23 @@ impl SqliteChatStore {
         } else if let Err(error) = backup::remove_expired(path, SystemTime::now()) {
             tracing::warn!(%error, "could not remove an old database backup");
         }
-        let mut store = Self::init(conn)?;
+        let mut store = Self::init(conn).map_err(map_corrupt)?;
         let read_conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        read_conn.busy_timeout(Duration::from_millis(5000))?;
-        read_conn.execute_batch(
-            "PRAGMA query_only = ON;
-             PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -32768;
-             PRAGMA mmap_size = 268435456;",
-        )?;
+        )
+        .map_err(backup::map_corrupt_error)?;
+        read_conn
+            .busy_timeout(Duration::from_millis(5000))
+            .map_err(backup::map_corrupt_error)?;
+        read_conn
+            .execute_batch(
+                "PRAGMA query_only = ON;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA cache_size = -32768;
+                 PRAGMA mmap_size = 268435456;",
+            )
+            .map_err(backup::map_corrupt_error)?;
         read_conn.set_prepared_statement_cache_capacity(128);
         store.read_conn = Some(Mutex::new(read_conn));
         crate::domain::platform_fs::restrict_database_files(path);
@@ -79,8 +93,9 @@ impl SqliteChatStore {
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        migrations::check_version(&conn)?;
+        conn.busy_timeout(Duration::from_millis(5000))
+            .map_err(backup::map_corrupt_error)?;
+        migrations::check_version(&conn).map_err(map_corrupt)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;
@@ -89,24 +104,38 @@ impl SqliteChatStore {
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -32768;
              PRAGMA mmap_size = 268435456;",
-        )?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        migrations::run(&tx)?;
+        )
+        .map_err(backup::map_corrupt_error)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backup::map_corrupt_error)?;
+        migrations::run(&tx).map_err(map_corrupt)?;
         tx.execute(
             "UPDATE messages
              SET media_status_json = '\"NotDownloaded\"'
              WHERE media_status_json LIKE '{\"Downloading\":%'",
             [],
-        )?;
-        super::status::reset_downloading_statuses_in_tx(&tx)?;
-        tx.commit()?;
+        )
+        .map_err(backup::map_corrupt_error)?;
+        super::status::reset_downloading_statuses_in_tx(&tx).map_err(map_corrupt)?;
+        tx.commit().map_err(backup::map_corrupt_error)?;
         conn.set_prepared_statement_cache_capacity(128);
         Ok(Self {
             conn: Mutex::new(conn),
             read_conn: None,
+            backup_lock: Mutex::new(()),
+            wipe_gen: AtomicU64::new(0),
             test_now: std::sync::atomic::AtomicI64::new(0),
             clock_offset_secs: std::sync::atomic::AtomicI64::new(0),
         })
+    }
+
+    pub(super) fn backup_lock(&self) -> MutexGuard<'_, ()> {
+        self.backup_lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn wipe_gen(&self) -> u64 {
+        self.wipe_gen.load(Ordering::Acquire)
     }
 
     pub(super) fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -209,9 +238,15 @@ pub(super) fn set_account_owner(store: &SqliteChatStore, owner: &AccountOwner) -
 }
 
 pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
-    let db = store.conn().path().map(std::path::PathBuf::from);
-    if let Some(db) = db.filter(|db| !db.as_os_str().is_empty()) {
-        backup::remove_all(&db)?;
+    let _backup_guard = store.backup_lock();
+    store.wipe_gen.fetch_add(1, Ordering::AcqRel);
+    let db = store
+        .conn()
+        .path()
+        .map(std::path::PathBuf::from)
+        .filter(|db| !db.as_os_str().is_empty());
+    if let Some(db) = db.as_deref() {
+        backup::remove_all(db)?;
     }
     store.with_tx(|tx| {
         tx.execute_batch(
@@ -267,6 +302,9 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
     store
         .conn()
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+    if let Some(db) = db.as_deref() {
+        backup::remove_all(db)?;
+    }
     Ok(())
 }
 
@@ -296,20 +334,37 @@ pub(super) fn create_backup(
     kind: DatabaseBackupKind,
     now: i64,
 ) -> Result<Option<DatabaseBackupInfo>> {
+    let expected_gen = store.wipe_gen();
     let Some((conn, db)) = open_backup_conn(store)? else {
         return Ok(None);
     };
-    backup::create_kind(&conn, &db, kind, now).map(Some)
+    backup::create_kind_checked(
+        &conn,
+        &db,
+        kind,
+        now,
+        &store.backup_lock,
+        &store.wipe_gen,
+        expected_gen,
+    )
 }
 
 pub(super) fn create_routine_backup_if_due(
     store: &SqliteChatStore,
     now: i64,
 ) -> Result<Option<DatabaseBackupInfo>> {
+    let expected_gen = store.wipe_gen();
     let Some((conn, db)) = open_backup_conn(store)? else {
         return Ok(None);
     };
-    backup::create_routine_if_due(&conn, &db, now)
+    backup::create_routine_if_due_checked(
+        &conn,
+        &db,
+        now,
+        &store.backup_lock,
+        &store.wipe_gen,
+        expected_gen,
+    )
 }
 
 pub(super) fn list_backups(store: &SqliteChatStore) -> Result<Vec<DatabaseBackupInfo>> {

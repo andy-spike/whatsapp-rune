@@ -30,6 +30,7 @@ pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(St
              OR EXISTS(SELECT 1 FROM chat_themes WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM scheduled_messages WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM call_logs WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM call_logs WHERE peer_id = l.lid)
              OR EXISTS(SELECT 1 FROM pending_mutations WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM message_secrets WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM incoming_scheduled_envelopes WHERE chat_id = l.lid)
@@ -113,7 +114,7 @@ pub(super) fn remap_user_in_group_messages_in_tx(
     )?;
     tx.execute("DELETE FROM message_receipts WHERE user_id = ?1", [from])?;
     tx.execute(
-        "UPDATE messages SET sender_id = ?2 WHERE sender_id = ?1 AND chat_id LIKE '%@g.us'",
+        "UPDATE messages SET sender_id = ?2 WHERE sender_id = ?1",
         params![from, into],
     )?;
     Ok(())

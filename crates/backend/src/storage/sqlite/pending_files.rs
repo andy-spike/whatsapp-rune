@@ -53,6 +53,15 @@ pub(super) fn collect_message_delete_files(
             owner: None,
         });
     }
+    if kind_json.starts_with("{\"Order\"")
+        && let Ok(MessageKind::Order(card)) = serde_json::from_str::<MessageKind>(kind_json)
+        && let Some(thumb) = card.thumbnail_path
+    {
+        files.push(PendingDeleteFile {
+            path: thumb,
+            owner: None,
+        });
+    }
     files
 }
 

@@ -340,6 +340,9 @@ impl ChatStore for SqliteChatStore {
     fn update_body_at(&self, chat: &ChatId, id: &MessageId, body: &str, at: i64) -> Result<bool> {
         super::messages::update_body_at(self, chat, id, body, at)
     }
+    fn restore_message_body(&self, chat: &ChatId, id: &MessageId, body: &str, edited: bool, at: i64) -> Result<bool> {
+        super::messages::restore_message_body(self, chat, id, body, edited, at)
+    }
     fn get_message_edited_at(&self, chat: &ChatId, id: &MessageId) -> Result<Option<i64>> {
         super::messages::get_message_edited_at(self, chat, id)
     }
@@ -416,6 +419,9 @@ impl ChatStore for SqliteChatStore {
     }
     fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         super::message_state::mark_view_once_opened(self, chat, id)
+    }
+    fn scrub_opened_view_once_messages(&self) -> Result<usize> {
+        super::message_state::scrub_opened_view_once_messages(self)
     }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
         super::message_state::set_raw_message(self, chat, id, raw)
@@ -749,6 +755,9 @@ impl ChatStore for SqliteChatStore {
     fn set_clock_offset_secs(&self, offset: i64) {
         self.clock_offset_secs
             .store(offset, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn effective_now(&self) -> i64 {
+        self.query_now()
     }
     fn clear_account_data(&self) -> Result<()> {
         super::store::clear_account_data(self)

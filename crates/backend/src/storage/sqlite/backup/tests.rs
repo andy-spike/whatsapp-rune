@@ -244,16 +244,20 @@ fn create_kind_retention_and_routine_backup_if_due() {
         vec![40, 30, 20]
     );
 
-    let now = SystemTime::now();
-    remove_expired(&db, now + RETENTION * 3).unwrap();
-    assert_eq!(list_backups(&db).len(), 6);
-
     assert!(
         store
             .create_routine_backup_if_due(created.created_at + 100)
             .unwrap()
             .is_none()
     );
+
+    let now = SystemTime::now();
+    remove_expired(&db, now + RETENTION * 3).unwrap();
+    let remaining = list_backups(&db);
+    assert_eq!(remaining.len(), 3);
+    assert!(remaining.iter().all(|b| b.kind == DatabaseBackupKind::Manual));
+    remove_expired(&db, now + MANUAL_RETENTION + Duration::from_secs(1)).unwrap();
+    assert!(list_backups(&db).is_empty());
 
     let manual_dir = TempDir::new("routine-manual-skip");
     let manual_store = SqliteChatStore::open(manual_dir.db()).unwrap();
@@ -448,4 +452,211 @@ fn in_memory_store_handles_backup_and_integrity_calls() {
     );
     assert_eq!(store.create_routine_backup_if_due(10).unwrap(), None);
     assert!(store.list_backups().unwrap().is_empty());
+}
+
+#[test]
+fn wipe_gen_mismatch_cancels_in_flight_backup_and_leaves_no_files() {
+    let dir = TempDir::new("wipe-race");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    store.upsert_chat(&chat("c1", 10)).unwrap();
+    let stale_gen = store.wipe_gen();
+    store.clear_account_data().unwrap();
+    assert!(store.wipe_gen() > stale_gen);
+
+    let conn = Connection::open(&db).unwrap();
+    let res = create_kind_checked(
+        &conn,
+        &db,
+        DatabaseBackupKind::Manual,
+        1_000,
+        &store.backup_lock,
+        &store.wipe_gen,
+        stale_gen,
+    )
+    .unwrap();
+    assert!(res.is_none());
+    assert!(existing(&db).unwrap().is_empty());
+    assert!(!with_suffix(&db, PARTIAL_SUFFIX).exists());
+
+    store.upsert_chat(&chat("c2", 20)).unwrap();
+    std::thread::scope(|scope| {
+        let backup_thread = scope.spawn(|| {
+            for ts in 1_000..1_008 {
+                let _ = store.create_backup(DatabaseBackupKind::Automatic, ts);
+            }
+        });
+        let wipe_thread = scope.spawn(|| {
+            for _ in 0..4 {
+                store.clear_account_data().unwrap();
+            }
+        });
+        backup_thread.join().unwrap();
+        wipe_thread.join().unwrap();
+    });
+    store.clear_account_data().unwrap();
+    assert!(existing(&db).unwrap().is_empty());
+    assert!(!with_suffix(&db, PARTIAL_SUFFIX).exists());
+}
+
+#[test]
+fn auto_and_manual_backups_scrub_view_once_and_ephemeral_and_expire_by_age() {
+    use crate::storage::sqlite::test_support::{m, reaction, text};
+    let dir = TempDir::new("scrub-expiry");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    let c1 = ChatId::new("c1");
+    let c2 = ChatId::new("c2");
+    let mut sum1 = chat("c1", 40);
+    sum1.last_message_preview = "secret-ephemeral-text".into();
+    let mut sum2 = chat("c2", 50);
+    sum2.last_message_preview = "only-ephemeral-text".into();
+    store.upsert_chat(&sum1).unwrap();
+    store.upsert_chat(&sum2).unwrap();
+
+    let mut normal = text("n1", 10, "keep-normal-text");
+    normal.chat_id = c1.clone();
+    let mut kept_eph = text("k1", 20, "keep-kept-ephemeral-text");
+    kept_eph.chat_id = c1.clone();
+    kept_eph.ephemeral_expiration = 3600;
+    kept_eph.kept = true;
+    let mut vo = text("v1", 30, "secret-view-once-text");
+    vo.chat_id = c1.clone();
+    vo.view_once = true;
+    let mut eph = text("e1", 40, "secret-ephemeral-text");
+    eph.chat_id = c1.clone();
+    eph.ephemeral_expiration = 3600;
+    let mut only_eph = text("o1", 50, "only-ephemeral-text");
+    only_eph.chat_id = c2.clone();
+    only_eph.ephemeral_expiration = 3600;
+    store.upsert_messages(&[normal, kept_eph, vo, eph, only_eph]).unwrap();
+
+    store.set_message_secret(&c1, &m("v1"), &[7u8; 32]).unwrap();
+    store.set_message_secret(&c1, &m("e1"), &[8u8; 32]).unwrap();
+    store.set_message_secret(&c1, &m("n1"), &[9u8; 32]).unwrap();
+    store.set_reaction(&c1, &m("v1"), &reaction("u1", "👍")).unwrap();
+    store.set_message_label(&c1, &m("e1"), "lbl", true).unwrap();
+    store
+        .record_message_receipt(
+            &c1,
+            &m("v1"),
+            &crate::domain::UserId::new("u1"),
+            crate::domain::ReceiptState::Read,
+            false,
+            31,
+        )
+        .unwrap();
+
+    let auto = store
+        .create_backup(DatabaseBackupKind::Automatic, 1_000)
+        .unwrap()
+        .unwrap();
+    let manual = store
+        .create_backup(DatabaseBackupKind::Manual, 2_000)
+        .unwrap()
+        .unwrap();
+
+    for info in [&auto, &manual] {
+        let copy = Connection::open(&info.path).unwrap();
+        let mut stmt = copy.prepare("SELECT id FROM messages ORDER BY id").unwrap();
+        let remaining: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(remaining, vec!["k1".to_owned(), "n1".to_owned()]);
+        let fts_hits: i64 = copy
+            .query_row(
+                "SELECT COUNT(*) FROM messages_fts WHERE body LIKE '%secret-%' OR body LIKE '%only-ephemeral%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts_hits, 0);
+        for table in [
+            "message_secrets",
+            "message_reactions",
+            "message_receipts",
+            "message_labels",
+        ] {
+            let orphans: i64 = copy
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE message_id IN ('v1', 'e1', 'o1')"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(orphans, 0, "table {table}");
+        }
+        let kept_secret: i64 = copy
+            .query_row(
+                "SELECT COUNT(*) FROM message_secrets WHERE message_id = 'n1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept_secret, 1);
+        let p1: String = copy
+            .query_row("SELECT last_message_preview FROM chats WHERE id = 'c1'", [], |r| r.get(0))
+            .unwrap();
+        let p2: String = copy
+            .query_row("SELECT last_message_preview FROM chats WHERE id = 'c2'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(p1, "keep-kept-ephemeral-text");
+        assert!(p2.is_empty());
+        drop(stmt);
+        drop(copy);
+
+        let raw = fs::read(&info.path).unwrap();
+        let raw_lossy = String::from_utf8_lossy(&raw);
+        assert!(!raw_lossy.contains("secret-view-once-text"));
+        assert!(!raw_lossy.contains("secret-ephemeral-text"));
+        assert!(!raw_lossy.contains("only-ephemeral-text"));
+        assert!(raw_lossy.contains("keep-normal-text"));
+    }
+
+    let now = SystemTime::now();
+    remove_expired(&db, now + Duration::from_secs(6 * 86_400)).unwrap();
+    assert!(auto.path.exists());
+    assert!(manual.path.exists());
+    remove_expired(&db, now + Duration::from_secs(8 * 86_400)).unwrap();
+    assert!(!auto.path.exists());
+    assert!(manual.path.exists());
+    remove_expired(&db, now + Duration::from_secs(31 * 86_400)).unwrap();
+    assert!(!manual.path.exists());
+}
+
+#[test]
+fn corrupt_database_with_zeroed_user_version_returns_corrupt() {
+    let dir = TempDir::new("corrupt-zero-ver");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    for i in 0..40 {
+        store
+            .upsert_chat(&chat(&format!("chat-{i:03}"), i64::from(i)))
+            .unwrap();
+    }
+    store
+        .conn()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(store);
+
+    let mut bytes = fs::read(&db).unwrap();
+    assert!(bytes.len() > 8192);
+    bytes[60..64].fill(0);
+    for b in &mut bytes[4096..8192] {
+        *b ^= 0xFF;
+    }
+    fs::write(&db, bytes).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 0);
+    drop(conn);
+    assert!(matches!(
+        SqliteChatStore::open(&db),
+        Err(StorageError::Corrupt(_))
+    ));
 }

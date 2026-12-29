@@ -477,6 +477,40 @@ pub(super) fn update_body_at(
     })
 }
 
+pub(super) fn restore_message_body(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    body: &str,
+    edited: bool,
+    edited_at: i64,
+) -> Result<bool> {
+    store.with_tx(|tx| {
+        let stored: Option<(i64, String, bool)> = tx
+            .prepare_cached(
+                "SELECT row_id, kind_json, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
+            )?
+            .query_row([&chat.0, &id.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?;
+        let Some((row_id, kind_json, deleted)) = stored else {
+            return Ok(false);
+        };
+        let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
+        if !apply_body_edit(&mut kind, body) {
+            return Ok(true);
+        }
+        tx.execute(
+            "UPDATE messages SET kind_json = ?2, edited = ?3, edited_at = ?4
+             WHERE row_id = ?1",
+            params![row_id, to_json(&kind)?, edited, edited_at],
+        )?;
+        reindex(tx, row_id, chat, id, &kind, deleted)?;
+        Ok(true)
+    })
+}
+
 pub(super) fn get_message_edited_at(
     store: &SqliteChatStore,
     chat: &ChatId,

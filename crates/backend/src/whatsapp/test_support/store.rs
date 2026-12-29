@@ -112,6 +112,7 @@ impl ChatStore for MemStore {
     fn count_community_comments(&self, c: &ChatId) -> Result<Vec<(MessageId, usize)>> { self.count_community_comments_impl(c) }
     fn delete_community_comments_for_chat(&self, c: &ChatId) -> Result<usize> { self.delete_community_comments_for_chat_impl(c) }
     fn update_body_at(&self, c: &ChatId, id: &MessageId, b: &str, at: i64) -> Result<bool> { self.update_body_at_impl(c, id, b, at) }
+    fn restore_message_body(&self, c: &ChatId, id: &MessageId, b: &str, e: bool, at: i64) -> Result<bool> { self.restore_message_body_impl(c, id, b, e, at) }
     fn get_message_edited_at(&self, c: &ChatId, id: &MessageId) -> Result<Option<i64>> { self.get_message_edited_at_impl(c, id) }
     fn set_reaction_at(&self, c: &ChatId, id: &MessageId, r: &Reaction, ts: i64) -> Result<bool> { self.set_reaction_at_impl(c, id, r, ts) }
     fn clear_media_path_returning(&self, p: &Path) -> Result<Vec<(ChatId, MessageId)>> { self.clear_media_path_returning_impl(p) }
@@ -420,9 +421,8 @@ impl ChatStore for MemStore {
     fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
         self.message(chat, id, |m| m.kept = kept)
     }
-    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.message(chat, id, |m| m.view_once_opened = true)
-    }
+    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.mark_view_once_opened_impl(chat, id) }
+    fn scrub_opened_view_once_messages(&self) -> Result<usize> { self.scrub_opened_view_once_messages_impl() }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
         let key = (chat.clone(), id.clone());
         let mut data = self.data();
@@ -764,6 +764,8 @@ impl ChatStore for MemStore {
         self.data().call_logs.clear();
         Ok(())
     }
+    fn set_clock_offset_secs(&self, offset: i64) { self.data().clock_offset_secs = offset; }
+    fn effective_now(&self) -> i64 { self.effective_now_impl() }
     fn clear_account_data(&self) -> Result<()> {
         let mut data = self.data();
         *data = Data {

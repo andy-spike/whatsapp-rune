@@ -34,12 +34,23 @@ pub(super) fn merge_chat_atomic(
             .optional()?
             .transpose()?;
         let Some(mut old) = old_opt else {
+            let has_orphan_msgs: bool = tx
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM messages WHERE chat_id = ?1)")?
+                .query_row([&from.0], |row| row.get(0))?;
+            let (moved_any, _dup_unread) = if has_orphan_msgs {
+                migrate_messages_and_metadata(tx, from, into)?
+            } else {
+                (false, 0)
+            };
             let outcome = super::chat_merge_aux::merge_aux_tables(
                 tx,
                 from,
                 into,
                 existing_target.is_none(),
             )?;
+            if has_orphan_msgs {
+                cleanup_merged_source_messages(tx, from)?;
+            }
             super::chat_merge_aux::remap_user_in_group_messages_in_tx(tx, &from.0, &into.0)?;
             let Some(mut target) = existing_target else {
                 return Ok(None);
@@ -47,7 +58,11 @@ pub(super) fn merge_chat_atomic(
             let gained_deferred = outcome
                 .deferred_from
                 .is_some_and(|flags| !flags.is_empty());
-            if !(outcome.gained_favorite || outcome.gained_labels || gained_deferred) {
+            if !(has_orphan_msgs
+                || outcome.gained_favorite
+                || outcome.gained_labels
+                || gained_deferred)
+            {
                 return Ok(None);
             }
             if let Some(flags) = outcome.deferred_from {
@@ -64,9 +79,20 @@ pub(super) fn merge_chat_atomic(
             if outcome.gained_favorite && outcome.deferred_from.and_then(|f| f.favorite).is_none() {
                 target.favorite = true;
             }
+            if has_orphan_msgs {
+                let filter = super::expiry::not_expired_sql("", store.query_now());
+                let latest_sql = format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages
+                     WHERE chat_id = ?1 AND {filter}
+                     ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1"
+                );
+                if let Some(newest) = query_messages(tx, &latest_sql, [&into.0])?.pop() {
+                    apply_last_message(&mut target, &newest);
+                }
+            }
             write_chat(tx, &target)?;
             target.label_ids = label_ids_for_chat(tx, &into.0)?;
-            return Ok(Some((target, false)));
+            return Ok(Some((target, moved_any)));
         };
         let from_marked_unread: bool = tx
             .prepare_cached("SELECT marked_unread FROM chats WHERE id = ?1")?
@@ -82,133 +108,7 @@ pub(super) fn merge_chat_atomic(
         if let Some(chat) = existing_target.as_mut() {
             chat.label_ids = label_ids_for_chat(tx, &into.0)?;
         }
-        let msgs_sql = format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, seq, id"
-        );
-        let source_msgs = query_messages(tx, &msgs_sql, [&from.0])?;
-        let mut moved_any = false;
-        let mut dup_unread: u32 = 0;
-        type ExtraColumns = (Option<Vec<u8>>, Option<String>, Option<Vec<u8>>, i64);
-        for mut message in source_msgs {
-            let extra: Option<ExtraColumns> = tx
-                .prepare_cached(
-                    "SELECT raw_proto, wire_sender, media_sha256, edited_at
-                     FROM messages WHERE chat_id = ?1 AND id = ?2",
-                )?
-                .query_row([&from.0, &message.id.0], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })
-                .optional()?;
-            let (raw, wire, sha256, edited_at) = extra.unwrap_or((None, None, None, 0));
-            message.chat_id = into.clone();
-            if message.sender_id.as_str() == from.as_str() {
-                message.sender_id = UserId::new(into.as_str());
-            }
-            for reaction in &mut message.reactions {
-                if reaction.sender_id.as_str() == from.as_str() {
-                    reaction.sender_id = UserId::new(into.as_str());
-                }
-            }
-            if let Some(existing) = read_message(tx, into, &message.id)? {
-                if !message.outgoing && message.receipt != ReceiptState::Read {
-                    dup_unread = dup_unread.saturating_add(1);
-                }
-                reconcile_duplicate_message(
-                    tx,
-                    into,
-                    &message,
-                    &existing,
-                    raw.as_deref(),
-                    wire.as_deref(),
-                    edited_at,
-                )?;
-                backfill_media_from(tx, from, into, &message.id)?;
-                continue;
-            }
-            message.reactions.clear();
-            write_message(tx, &message)?;
-            if message.seq > 0 {
-                tx.execute(
-                    "UPDATE messages SET seq = ?3 WHERE chat_id = ?1 AND id = ?2",
-                    params![&into.0, &message.id.0, message.seq],
-                )?;
-            }
-            moved_any = true;
-            if let Some(raw) = raw {
-                tx.execute(
-                    "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
-                    params![&into.0, &message.id.0, raw],
-                )?;
-            }
-            if let Some(wire) = wire {
-                tx.execute(
-                    "UPDATE messages SET wire_sender = ?3 WHERE chat_id = ?1 AND id = ?2",
-                    params![&into.0, &message.id.0, wire],
-                )?;
-            }
-            if let Some(sha256) = sha256 {
-                tx.execute(
-                    "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2",
-                    params![&into.0, &message.id.0, sha256],
-                )?;
-            }
-            if edited_at > 0 {
-                tx.execute(
-                    "UPDATE messages SET edited_at = ?3 WHERE chat_id = ?1 AND id = ?2",
-                    params![&into.0, &message.id.0, edited_at],
-                )?;
-            }
-        }
-        tx.execute(
-            "INSERT INTO message_reactions
-                 (chat_id, message_id, sender_id, emoji, sender_name, timestamp)
-             SELECT ?2, message_id, CASE WHEN sender_id = ?1 THEN ?2 ELSE sender_id END,
-                    emoji, sender_name, timestamp
-             FROM message_reactions WHERE chat_id = ?1
-             ON CONFLICT (chat_id, message_id, sender_id) DO UPDATE SET
-                 emoji = CASE
-                     WHEN excluded.timestamp > message_reactions.timestamp
-                     THEN excluded.emoji
-                     ELSE message_reactions.emoji
-                 END,
-                 sender_name = CASE
-                     WHEN excluded.timestamp > message_reactions.timestamp
-                     THEN COALESCE(excluded.sender_name, message_reactions.sender_name)
-                     ELSE COALESCE(message_reactions.sender_name, excluded.sender_name)
-                 END,
-                 timestamp = MAX(message_reactions.timestamp, excluded.timestamp)",
-            params![&from.0, &into.0],
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
-             SELECT ?2, message_id, label_id FROM message_labels WHERE chat_id = ?1",
-            params![&from.0, &into.0],
-        )?;
-        tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&from.0])?;
-        tx.execute(
-            "INSERT INTO message_receipts
-                 (chat_id, message_id, user_id, delivered_at, read_at, played_at)
-             SELECT ?2, message_id, CASE WHEN user_id = ?1 THEN ?2 ELSE user_id END,
-                    delivered_at, read_at, played_at
-             FROM message_receipts WHERE chat_id = ?1
-             ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
-                 delivered_at = CASE
-                     WHEN message_receipts.delivered_at IS NULL THEN excluded.delivered_at
-                     WHEN excluded.delivered_at IS NULL THEN message_receipts.delivered_at
-                     ELSE MIN(message_receipts.delivered_at, excluded.delivered_at)
-                 END,
-                 read_at = CASE
-                     WHEN message_receipts.read_at IS NULL THEN excluded.read_at
-                     WHEN excluded.read_at IS NULL THEN message_receipts.read_at
-                     ELSE MIN(message_receipts.read_at, excluded.read_at)
-                 END,
-                 played_at = CASE
-                     WHEN message_receipts.played_at IS NULL THEN excluded.played_at
-                     WHEN excluded.played_at IS NULL THEN message_receipts.played_at
-                     ELSE MIN(message_receipts.played_at, excluded.played_at)
-                 END",
-            params![&from.0, &into.0],
-        )?;
+        let (moved_any, dup_unread) = migrate_messages_and_metadata(tx, from, into)?;
         let outcome = super::chat_merge_aux::merge_aux_tables(tx, from, into, true)?;
         let mut merged = merge_chat_summaries(old, existing_target, into, dup_unread);
         let deferred_into: Option<crate::storage::StoredChatFlags> = tx
@@ -256,17 +156,157 @@ pub(super) fn merge_chat_atomic(
                 [&into.0],
             )?;
         }
-        tx.execute(
-            "DELETE FROM message_reactions WHERE chat_id = ?1",
-            [&from.0],
-        )?;
-        tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&from.0])?;
-        tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
-        tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
+        cleanup_merged_source_messages(tx, from)?;
         tx.execute("DELETE FROM chats WHERE id = ?1", [&from.0])?;
         super::chat_merge_aux::remap_user_in_group_messages_in_tx(tx, &from.0, &into.0)?;
         Ok(Some((merged, moved_any)))
     })
+}
+
+fn migrate_messages_and_metadata(
+    tx: &Transaction<'_>,
+    from: &ChatId,
+    into: &ChatId,
+) -> Result<(bool, u32)> {
+    let msgs_sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, seq, id"
+    );
+    let source_msgs = query_messages(tx, &msgs_sql, [&from.0])?;
+    let mut moved_any = false;
+    let mut dup_unread: u32 = 0;
+    type ExtraColumns = (Option<Vec<u8>>, Option<String>, Option<Vec<u8>>, i64);
+    for mut message in source_msgs {
+        let extra: Option<ExtraColumns> = tx
+            .prepare_cached(
+                "SELECT raw_proto, wire_sender, media_sha256, edited_at
+                 FROM messages WHERE chat_id = ?1 AND id = ?2",
+            )?
+            .query_row([&from.0, &message.id.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()?;
+        let (raw, wire, sha256, edited_at) = extra.unwrap_or((None, None, None, 0));
+        message.chat_id = into.clone();
+        if message.sender_id.as_str() == from.as_str() {
+            message.sender_id = UserId::new(into.as_str());
+        }
+        for reaction in &mut message.reactions {
+            if reaction.sender_id.as_str() == from.as_str() {
+                reaction.sender_id = UserId::new(into.as_str());
+            }
+        }
+        if let Some(existing) = read_message(tx, into, &message.id)? {
+            if !message.outgoing && message.receipt != ReceiptState::Read {
+                dup_unread = dup_unread.saturating_add(1);
+            }
+            reconcile_duplicate_message(
+                tx,
+                into,
+                &message,
+                &existing,
+                raw.as_deref(),
+                wire.as_deref(),
+                edited_at,
+            )?;
+            backfill_media_from(tx, from, into, &message.id)?;
+            continue;
+        }
+        message.reactions.clear();
+        write_message(tx, &message)?;
+        if message.seq > 0 {
+            tx.execute(
+                "UPDATE messages SET seq = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, message.seq],
+            )?;
+        }
+        moved_any = true;
+        if let Some(raw) = raw {
+            tx.execute(
+                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, raw],
+            )?;
+        }
+        if let Some(wire) = wire {
+            tx.execute(
+                "UPDATE messages SET wire_sender = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, wire],
+            )?;
+        }
+        if let Some(sha256) = sha256 {
+            tx.execute(
+                "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, sha256],
+            )?;
+        }
+        if edited_at > 0 {
+            tx.execute(
+                "UPDATE messages SET edited_at = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, edited_at],
+            )?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO message_reactions
+             (chat_id, message_id, sender_id, emoji, sender_name, timestamp)
+         SELECT ?2, message_id, CASE WHEN sender_id = ?1 THEN ?2 ELSE sender_id END,
+                emoji, sender_name, timestamp
+         FROM message_reactions WHERE chat_id = ?1
+         ON CONFLICT (chat_id, message_id, sender_id) DO UPDATE SET
+             emoji = CASE
+                 WHEN excluded.timestamp > message_reactions.timestamp
+                 THEN excluded.emoji
+                 ELSE message_reactions.emoji
+             END,
+             sender_name = CASE
+                 WHEN excluded.timestamp > message_reactions.timestamp
+                 THEN COALESCE(excluded.sender_name, message_reactions.sender_name)
+                 ELSE COALESCE(message_reactions.sender_name, excluded.sender_name)
+             END,
+             timestamp = MAX(message_reactions.timestamp, excluded.timestamp)",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
+         SELECT ?2, message_id, label_id FROM message_labels WHERE chat_id = ?1",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&from.0])?;
+    tx.execute(
+        "INSERT INTO message_receipts
+             (chat_id, message_id, user_id, delivered_at, read_at, played_at)
+         SELECT ?2, message_id, CASE WHEN user_id = ?1 THEN ?2 ELSE user_id END,
+                delivered_at, read_at, played_at
+         FROM message_receipts WHERE chat_id = ?1
+         ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
+             delivered_at = CASE
+                 WHEN message_receipts.delivered_at IS NULL THEN excluded.delivered_at
+                 WHEN excluded.delivered_at IS NULL THEN message_receipts.delivered_at
+                 ELSE MIN(message_receipts.delivered_at, excluded.delivered_at)
+             END,
+             read_at = CASE
+                 WHEN message_receipts.read_at IS NULL THEN excluded.read_at
+                 WHEN excluded.read_at IS NULL THEN message_receipts.read_at
+                 ELSE MIN(message_receipts.read_at, excluded.read_at)
+             END,
+             played_at = CASE
+                 WHEN message_receipts.played_at IS NULL THEN excluded.played_at
+                 WHEN excluded.played_at IS NULL THEN message_receipts.played_at
+                 ELSE MIN(message_receipts.played_at, excluded.played_at)
+             END",
+        params![&from.0, &into.0],
+    )?;
+    Ok((moved_any, dup_unread))
+}
+
+fn cleanup_merged_source_messages(tx: &Transaction<'_>, from: &ChatId) -> Result<()> {
+    tx.execute(
+        "DELETE FROM message_reactions WHERE chat_id = ?1",
+        [&from.0],
+    )?;
+    tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&from.0])?;
+    tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
+    tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
+    Ok(())
 }
 
 pub(super) fn reconcile_duplicate_message(

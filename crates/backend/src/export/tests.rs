@@ -611,3 +611,136 @@ fn export_cancel_and_failure_leave_nothing_behind() {
     assert!(!missing_parent.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn export_uses_store_effective_now_with_clock_offset() {
+    let dir = temp_dir("effective-now");
+    let target = dir.join("chat.zip");
+    let (store, chat) = store_with_chat();
+    let host_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    store.set_clock_offset_secs(3600);
+    let eff = store.effective_now();
+    assert!((eff - (host_now + 3600)).abs() <= 5);
+
+    let normal = message(&chat, "keep", host_now - 10, MessageKind::Text("hello".into()));
+    let mut expiring = message(
+        &chat,
+        "exp",
+        host_now - 10,
+        MessageKind::Text("expires under server clock".into()),
+    );
+    expiring.ephemeral_expiration = 60;
+    store.upsert_messages(&[normal, expiring]).unwrap();
+
+    struct ClockSpy<'a> {
+        inner: &'a SqliteChatStore,
+        seen_count_now: std::sync::atomic::AtomicI64,
+        seen_stream_now: std::sync::atomic::AtomicI64,
+    }
+    impl ChatStore for ClockSpy<'_> {
+        fn upsert_chat(&self, c: &ChatSummary) -> crate::storage::Result<()> { self.inner.upsert_chat(c) }
+        fn list_chats(&self, f: ChatFilter) -> crate::storage::Result<Vec<ChatSummary>> { self.inner.list_chats(f) }
+        fn get_chat(&self, c: &ChatId) -> crate::storage::Result<Option<ChatSummary>> { self.inner.get_chat(c) }
+        fn delete_chat(&self, c: &ChatId) -> crate::storage::Result<bool> { self.inner.delete_chat(c) }
+        fn merge_chat_atomic(&self, a: &ChatId, b: &ChatId) -> crate::storage::Result<Option<(ChatSummary, bool)>> { self.inner.merge_chat_atomic(a, b) }
+        fn clear_messages_before(&self, c: &ChatId, t: i64, s: bool) -> crate::storage::Result<usize> { self.inner.clear_messages_before(c, t, s) }
+        fn set_pinned(&self, c: &ChatId, p: bool) -> crate::storage::Result<bool> { self.inner.set_pinned(c, p) }
+        fn set_muted_until(&self, c: &ChatId, u: Option<i64>) -> crate::storage::Result<bool> { self.inner.set_muted_until(c, u) }
+        fn set_archived(&self, c: &ChatId, a: bool) -> crate::storage::Result<bool> { self.inner.set_archived(c, a) }
+        fn set_chat_favorite(&self, c: &ChatId, f: bool) -> crate::storage::Result<bool> { self.inner.set_chat_favorite(c, f) }
+        fn replace_favorite_chats(&self, cs: &[ChatId]) -> crate::storage::Result<()> { self.inner.replace_favorite_chats(cs) }
+        fn set_chat_locked(&self, c: &ChatId, l: bool) -> crate::storage::Result<bool> { self.inner.set_chat_locked(c, l) }
+        fn list_labels(&self) -> crate::storage::Result<Vec<ChatLabel>> { self.inner.list_labels() }
+        fn upsert_label(&self, l: &ChatLabel) -> crate::storage::Result<()> { self.inner.upsert_label(l) }
+        fn delete_label(&self, id: &str) -> crate::storage::Result<()> { self.inner.delete_label(id) }
+        fn set_chat_label(&self, c: &ChatId, l: &str, v: bool) -> crate::storage::Result<()> { self.inner.set_chat_label(c, l, v) }
+        fn replace_labels_snapshot(&self, ls: &[ChatLabel], ms: &[(ChatId, String)]) -> crate::storage::Result<()> { self.inner.replace_labels_snapshot(ls, ms) }
+        fn list_quick_replies(&self) -> crate::storage::Result<Vec<QuickReply>> { self.inner.list_quick_replies() }
+        fn upsert_quick_reply(&self, r: &QuickReply) -> crate::storage::Result<()> { self.inner.upsert_quick_reply(r) }
+        fn delete_quick_reply(&self, id: &str) -> crate::storage::Result<()> { self.inner.delete_quick_reply(id) }
+        fn set_unread_count(&self, c: &ChatId, n: u32) -> crate::storage::Result<bool> { self.inner.set_unread_count(c, n) }
+        fn set_chat_ephemeral(&self, c: &ChatId, s: u32) -> crate::storage::Result<bool> { self.inner.set_chat_ephemeral(c, s) }
+        fn set_chat_pinned_message(&self, c: &ChatId, id: Option<&MessageId>, u: Option<i64>) -> crate::storage::Result<bool> { self.inner.set_chat_pinned_message(c, id, u) }
+        fn set_chat_pinned_messages(&self, c: &ChatId, p: &[ChatPin]) -> crate::storage::Result<bool> { self.inner.set_chat_pinned_messages(c, p) }
+        fn set_chat_notify_for(&self, c: &ChatId, n: ChatNotify) -> crate::storage::Result<bool> { self.inner.set_chat_notify_for(c, n) }
+        fn upsert_message(&self, m: &MessageItem) -> crate::storage::Result<()> { self.inner.upsert_message(m) }
+        fn upsert_messages(&self, ms: &[MessageItem]) -> crate::storage::Result<()> { self.inner.upsert_messages(ms) }
+        fn list_messages(&self, c: &ChatId, b: Option<&MessageCursor>, l: usize) -> crate::storage::Result<Vec<MessageItem>> { self.inner.list_messages(c, b, l) }
+        fn list_messages_around(&self, c: &ChatId, id: &MessageId, l: usize) -> crate::storage::Result<Vec<MessageItem>> { self.inner.list_messages_around(c, id, l) }
+        fn get_message(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<Option<MessageItem>> { self.inner.get_message(c, id) }
+        fn has_nearby_call_message(&self, c: &ChatId, t: i64, v: bool, o: bool) -> crate::storage::Result<bool> { self.inner.has_nearby_call_message(c, t, v, o) }
+        fn delete_message(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<bool> { self.inner.delete_message(c, id) }
+        fn mark_deleted(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<bool> { self.inner.mark_deleted(c, id) }
+        fn update_body(&self, c: &ChatId, id: &MessageId, b: &str) -> crate::storage::Result<bool> { self.inner.update_body(c, id, b) }
+        fn update_message_kind(&self, c: &ChatId, id: &MessageId, k: &MessageKind) -> crate::storage::Result<bool> { self.inner.update_message_kind(c, id, k) }
+        fn set_message_timestamp(&self, c: &ChatId, id: &MessageId, t: i64) -> crate::storage::Result<bool> { self.inner.set_message_timestamp(c, id, t) }
+        fn update_receipt(&self, c: &ChatId, id: &MessageId, r: ReceiptState) -> crate::storage::Result<bool> { self.inner.update_receipt(c, id, r) }
+        fn record_message_receipt(&self, c: &ChatId, id: &MessageId, u: &UserId, r: ReceiptState, p: bool, a: i64) -> crate::storage::Result<bool> { self.inner.record_message_receipt(c, id, u, r, p, a) }
+        fn list_message_receipts(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<Vec<MessageReceiptEntry>> { self.inner.list_message_receipts(c, id) }
+        fn set_receipt_failed(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<bool> { self.inner.set_receipt_failed(c, id) }
+        fn mark_incoming_read(&self, c: &ChatId) -> crate::storage::Result<usize> { self.inner.mark_incoming_read(c) }
+        fn mark_incoming_read_up_to(&self, c: &ChatId, t: i64) -> crate::storage::Result<usize> { self.inner.mark_incoming_read_up_to(c, t) }
+        fn count_unread_incoming_after(&self, c: &ChatId, t: i64) -> crate::storage::Result<u32> { self.inner.count_unread_incoming_after(c, t) }
+        fn fail_all_pending_outgoing(&self) -> crate::storage::Result<usize> { self.inner.fail_all_pending_outgoing() }
+        fn set_reaction(&self, c: &ChatId, id: &MessageId, r: &Reaction) -> crate::storage::Result<bool> { self.inner.set_reaction(c, id, r) }
+        fn set_starred(&self, c: &ChatId, id: &MessageId, s: bool) -> crate::storage::Result<bool> { self.inner.set_starred(c, id, s) }
+        fn set_message_kept(&self, c: &ChatId, id: &MessageId, k: bool) -> crate::storage::Result<bool> { self.inner.set_message_kept(c, id, k) }
+        fn mark_view_once_opened(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<bool> { self.inner.mark_view_once_opened(c, id) }
+        fn set_raw_message(&self, c: &ChatId, id: &MessageId, r: &[u8]) -> crate::storage::Result<bool> { self.inner.set_raw_message(c, id, r) }
+        fn get_raw_message(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<Option<Vec<u8>>> { self.inner.get_raw_message(c, id) }
+        fn set_message_secret(&self, c: &ChatId, id: &MessageId, s: &[u8]) -> crate::storage::Result<bool> { self.inner.set_message_secret(c, id, s) }
+        fn get_message_secret(&self, c: &ChatId, id: &MessageId) -> crate::storage::Result<Option<Vec<u8>>> { self.inner.get_message_secret(c, id) }
+        fn search_messages(&self, q: &str, c: Option<&ChatId>, l: usize) -> crate::storage::Result<Vec<SearchHit>> { self.inner.search_messages(q, c, l) }
+        fn search_messages_filtered(&self, q: &str, c: Option<&ChatId>, f: Option<SearchMediaFilter>, l: usize) -> crate::storage::Result<Vec<SearchHit>> { self.inner.search_messages_filtered(q, c, f, l) }
+        fn list_starred_messages(&self, c: Option<&ChatId>, l: usize) -> crate::storage::Result<Vec<MessageItem>> { self.inner.list_starred_messages(c, l) }
+        fn list_chat_gallery(&self, c: &ChatId, l: usize) -> crate::storage::Result<Vec<MessageItem>> { self.inner.list_chat_gallery(c, l) }
+        fn find_message_on_or_after(&self, c: &ChatId, t: i64) -> crate::storage::Result<Option<MessageId>> { self.inner.find_message_on_or_after(c, t) }
+        fn upsert_contact(&self, c: &ContactInfo) -> crate::storage::Result<()> { self.inner.upsert_contact(c) }
+        fn get_contact(&self, id: &UserId) -> crate::storage::Result<Option<ContactInfo>> { self.inner.get_contact(id) }
+        fn list_contacts(&self) -> crate::storage::Result<Vec<ContactInfo>> { self.inner.list_contacts() }
+        fn upsert_group(&self, g: &GroupInfo) -> crate::storage::Result<()> { self.inner.upsert_group(g) }
+        fn get_group(&self, id: &ChatId) -> crate::storage::Result<Option<GroupInfo>> { self.inner.get_group(id) }
+        fn list_common_groups(&self, u: &UserId) -> crate::storage::Result<Vec<GroupInfo>> { self.inner.list_common_groups(u) }
+        fn update_media(&self, c: &ChatId, id: &MessageId, s: &MediaStatus, l: Option<&Path>, t: Option<&Path>) -> crate::storage::Result<bool> { self.inner.update_media(c, id, s, l, t) }
+        fn set_media_sha256(&self, c: &ChatId, id: &MessageId, s: &[u8]) -> crate::storage::Result<bool> { self.inner.set_media_sha256(c, id, s) }
+        fn set_media_sha256_batch(&self, es: &[(ChatId, MessageId, Vec<u8>)]) -> crate::storage::Result<usize> { self.inner.set_media_sha256_batch(es) }
+        fn find_media_by_sha256(&self, s: &[u8], ec: &ChatId, ei: &MessageId, l: usize) -> crate::storage::Result<Vec<crate::storage::MediaShaSibling>> { self.inner.find_media_by_sha256(s, ec, ei, l) }
+        fn list_unindexed_media_raw(&self, l: usize) -> crate::storage::Result<Vec<(ChatId, MessageId, Vec<u8>)>> { self.inner.list_unindexed_media_raw(l) }
+        fn list_unindexed_media_raw_after(&self, a: i64, l: usize) -> crate::storage::Result<Vec<crate::storage::UnindexedMediaRawRow>> { self.inner.list_unindexed_media_raw_after(a, l) }
+        fn clear_media_path(&self, p: &Path) -> crate::storage::Result<usize> { self.inner.clear_media_path(p) }
+        fn load_settings(&self) -> crate::storage::Result<AppSettings> { self.inner.load_settings() }
+        fn save_settings(&self, s: &AppSettings) -> crate::storage::Result<()> { self.inner.save_settings(s) }
+        fn upsert_call_log(&self, r: &CallRecord) -> crate::storage::Result<()> { self.inner.upsert_call_log(r) }
+        fn list_call_logs(&self, l: usize) -> crate::storage::Result<Vec<CallRecord>> { self.inner.list_call_logs(l) }
+        fn delete_call_log(&self, id: &str) -> crate::storage::Result<bool> { self.inner.delete_call_log(id) }
+        fn clear_call_logs(&self) -> crate::storage::Result<()> { self.inner.clear_call_logs() }
+        fn clear_account_data(&self) -> crate::storage::Result<()> { self.inner.clear_account_data() }
+        fn effective_now(&self) -> i64 { self.inner.effective_now() }
+        fn count_export_excluded(&self, c: &ChatId) -> crate::storage::Result<u64> { self.inner.count_export_excluded(c) }
+        fn count_export_messages(&self, c: &ChatId, now: i64) -> crate::storage::Result<u64> {
+            self.seen_count_now.store(now, std::sync::atomic::Ordering::SeqCst);
+            self.inner.count_export_messages(c, now)
+        }
+        fn stream_export_messages(&self, c: &ChatId, now: i64, v: &mut dyn FnMut(MessageItem) -> crate::storage::Result<bool>) -> crate::storage::Result<()> {
+            self.seen_stream_now.store(now, std::sync::atomic::Ordering::SeqCst);
+            self.inner.stream_export_messages(c, now, v)
+        }
+    }
+    let spy = ClockSpy {
+        inner: &store,
+        seen_count_now: std::sync::atomic::AtomicI64::new(0),
+        seen_stream_now: std::sync::atomic::AtomicI64::new(0),
+    };
+    let summary = export_chat_to_zip(&spy, &chat, false, &target, &|| false, &mut |_, _| {}).unwrap();
+    assert_eq!(summary.messages, 1);
+    assert_eq!(summary.excluded, 1);
+    assert!((spy.seen_count_now.load(std::sync::atomic::Ordering::SeqCst) - (host_now + 3600)).abs() <= 5);
+    assert!((spy.seen_stream_now.load(std::sync::atomic::Ordering::SeqCst) - (host_now + 3600)).abs() <= 5);
+    let entries = zip_entries(&target);
+    let txt = String::from_utf8(entries[0].1.clone()).unwrap();
+    assert!(txt.contains("hello"));
+    assert!(!txt.contains("expires under server clock"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

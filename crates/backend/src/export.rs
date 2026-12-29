@@ -444,9 +444,7 @@ pub fn export_chat_to_zip(
     if cancel() {
         return Err(ExportError::Cancelled);
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs() as i64);
+    let now = store.effective_now();
     let total_messages = store
         .count_export_messages(chat, now)
         .map_err(|_| ExportError::Failed("Couldn't read this chat.".to_owned()))?;

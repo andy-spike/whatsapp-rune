@@ -237,6 +237,17 @@ pub(super) fn irreplaceable_media_paths(store: &SqliteChatStore) -> Result<Vec<P
     }
     {
         let mut stmt = conn.prepare_cached(
+            "SELECT json_extract(kind_json, '$.Order.thumbnail_path') FROM messages
+             WHERE kind_json LIKE '{\"Order\"%'
+               AND json_extract(kind_json, '$.Order.thumbnail_path') IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            out.push(PathBuf::from(row?));
+        }
+    }
+    {
+        let mut stmt = conn.prepare_cached(
             "SELECT kind_json, media_local_path FROM messages
              WHERE media_local_path IS NOT NULL AND kind_json LIKE '{\"Sticker\"%'",
         )?;
@@ -502,8 +513,17 @@ mod tests {
                 }),
             },
         );
+        let order = message(
+            "ord",
+            4,
+            MessageKind::Order(OrderCard {
+                order_id: "o1".into(),
+                thumbnail_path: Some("/m/order.thumb.jpg".into()),
+                ..Default::default()
+            }),
+        );
         store
-            .upsert_messages(&[pending_out, failed_out, sent_out, in_raw, link_msg, stk])
+            .upsert_messages(&[pending_out, failed_out, sent_out, in_raw, link_msg, stk, order])
             .unwrap();
         store.upsert_status(&status, None).unwrap();
         for id in ["out-pending", "out-failed", "out-sent", "in-raw"] {
@@ -517,7 +537,17 @@ mod tests {
         assert!(protected.contains(&PathBuf::from("/m/status.thumb.jpg")));
         assert!(protected.contains(&PathBuf::from("/m/preview.link.jpg")));
         assert!(protected.contains(&PathBuf::from("/m/s.sound.ogg")));
+        assert!(protected.contains(&PathBuf::from("/m/order.thumb.jpg")));
         assert!(!protected.contains(&PathBuf::from("/m/in-raw.jpg")));
+
+        assert!(store.delete_message(&c(), &m("ord")).unwrap());
+        let queued: Vec<PathBuf> = store
+            .pending_file_deletes()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.path)
+            .collect();
+        assert!(queued.contains(&PathBuf::from("/m/order.thumb.jpg")));
 
         let cleared = store
             .clear_media_path_returning(Path::new("/m/in-raw.jpg"))

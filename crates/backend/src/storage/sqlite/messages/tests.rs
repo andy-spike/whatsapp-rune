@@ -692,3 +692,38 @@ fn commit_history_with_secrets_scrub_deleted_and_ephemeral_hydration() {
     );
     assert!(store.get_raw_message(&cid, &m("d2")).unwrap().is_none());
 }
+
+#[test]
+fn restore_message_body_rolls_back_edited_flag_timestamp_and_fts() {
+    let store = store();
+    store.upsert_chat(&chat("c", 10)).unwrap();
+    store.upsert_message(&text("m1", 10, "original body")).unwrap();
+    assert!(store.update_body_at(&c(), &m("m1"), "bad edit", 500).unwrap());
+    assert_eq!(hits(&store, "original"), Vec::<String>::new());
+    assert_eq!(hits(&store, "bad"), vec!["m1"]);
+    assert_eq!(store.get_message_edited_at(&c(), &m("m1")).unwrap(), Some(500));
+
+    assert!(
+        store
+            .restore_message_body(&c(), &m("m1"), "original body", false, 0)
+            .unwrap()
+    );
+    let restored = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+    assert_eq!(restored.kind, MessageKind::Text("original body".into()));
+    assert!(!restored.edited);
+    assert_eq!(store.get_message_edited_at(&c(), &m("m1")).unwrap(), Some(0));
+    assert_eq!(hits(&store, "original"), vec!["m1"]);
+    assert!(hits(&store, "bad").is_empty());
+
+    assert!(
+        store
+            .restore_message_body(&c(), &m("m1"), "previous edit", true, 250)
+            .unwrap()
+    );
+    let restored_edit = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+    assert_eq!(restored_edit.kind, MessageKind::Text("previous edit".into()));
+    assert!(restored_edit.edited);
+    assert_eq!(store.get_message_edited_at(&c(), &m("m1")).unwrap(), Some(250));
+    assert_eq!(hits(&store, "previous"), vec!["m1"]);
+    assert!(!store.restore_message_body(&c(), &m("missing"), "x", false, 0).unwrap());
+}

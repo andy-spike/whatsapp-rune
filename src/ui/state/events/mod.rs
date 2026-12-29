@@ -69,6 +69,10 @@ impl AppUiState {
                 }
                 changed || cleared_incoming || locked
             }
+            BackendEvent::LogoutFailed { message } => {
+                if self.app_lock.state == AppLockState::LoggingOut { self.app_lock.state = AppLockState::Locked; self.app_lock.error = Some(message.clone()); }
+                self.push_toast(message, true); true
+            }
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == ChatFilter::All || self.chat_list.chats.is_empty() {
                     let archived_keep: Vec<ChatSummary> = {

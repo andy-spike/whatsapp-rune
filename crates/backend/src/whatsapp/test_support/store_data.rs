@@ -49,6 +49,7 @@ pub(crate) struct Data {
     pub(crate) scheduled_messages: BTreeMap<MessageId, ScheduledMessageItem>,
     pub(crate) edited_at: HashMap<Key, i64>,
     pub(crate) reaction_ts: HashMap<(ChatId, MessageId, UserId), (i64, bool)>,
+    pub(crate) clock_offset_secs: i64,
 }
 
 #[derive(Default)]

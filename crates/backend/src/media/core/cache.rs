@@ -53,6 +53,7 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
 }
 
 const PRUNE_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+const PART_PRUNE_GRACE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 fn sticker_sound_beside(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -79,7 +80,6 @@ fn sticker_sound_beside(path: &Path) -> bool {
 fn never_prune(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     name.ends_with(".link.jpg")
-        || name.ends_with(".part")
         || name == super::stickers::STICKERS_FILE
         || name == crate::storage::comments::COMMENTS_FILE
         || sticker_sound_beside(path)
@@ -88,14 +88,65 @@ fn never_prune(path: &Path) -> bool {
             .any(|c| c.as_os_str() == "avatars" || c.as_os_str() == super::stickers::STICKERS_DIR)
 }
 
+pub fn remove_stale_part_files(
+    cache_dir: &Path,
+    max_age: std::time::Duration,
+) -> io::Result<usize> {
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+    let mut dirs = vec![cache_dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let path = entry.path();
+            if metadata.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if !metadata.is_file() {
+                continue;
+            }
+            let is_part = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".part"));
+            if !is_part {
+                continue;
+            }
+            let stale = if max_age.is_zero() {
+                true
+            } else {
+                let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+                now.duration_since(modified).is_ok_and(|age| age >= max_age)
+            };
+            if stale {
+                match fs::remove_file(&path) {
+                    Ok(()) => removed += 1,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(removed)
+}
+
 pub fn prune_cache_paths(
     cache_dir: &Path,
     max_bytes: u64,
     protected: &dyn Fn(&Path) -> bool,
 ) -> Result<Vec<PathBuf>> {
-    let recent = SystemTime::now()
-        .checked_sub(PRUNE_GRACE)
-        .unwrap_or(UNIX_EPOCH);
+    let now = SystemTime::now();
+    let recent = now.checked_sub(PRUNE_GRACE).unwrap_or(UNIX_EPOCH);
+    let part_recent = now.checked_sub(PART_PRUNE_GRACE).unwrap_or(UNIX_EPOCH);
     let mut files = Vec::new();
     let mut dirs = vec![cache_dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -124,7 +175,15 @@ pub fn prune_cache_paths(
         if total <= max_bytes {
             break;
         }
-        if modified > recent || never_prune(&path) || protected(&path) {
+        let is_part = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".part"));
+        if (is_part && modified > part_recent)
+            || modified > recent
+            || never_prune(&path)
+            || protected(&path)
+        {
             continue;
         }
         match fs::remove_file(&path) {
@@ -260,5 +319,54 @@ mod tests {
         assert_eq!(removed, vec![orphan.clone()]);
         assert!(!orphan.exists());
         assert!(kept.exists());
+    }
+
+    #[test]
+    fn prune_cache_paths_reclaims_old_part_files_and_keeps_recent_ones() {
+        let dir = TestDir::new();
+        let now = SystemTime::now();
+        let recent_part = dir.path().join("active.part");
+        let stale_part = dir.path().join("abandoned.part");
+        fs::write(&recent_part, b"downloading").unwrap();
+        fs::write(&stale_part, b"abandoned").unwrap();
+        File::options()
+            .write(true)
+            .open(&recent_part)
+            .unwrap()
+            .set_modified(now - std::time::Duration::from_secs(1800))
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(&stale_part)
+            .unwrap()
+            .set_modified(now - std::time::Duration::from_secs(7200))
+            .unwrap();
+
+        let removed = prune_cache_paths(dir.path(), 0, &|_| false).unwrap();
+        assert_eq!(removed, vec![stale_part.clone()]);
+        assert!(!stale_part.exists());
+        assert!(recent_part.exists());
+
+        let nested = dir.path().join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let nested_part = nested.join("other.part");
+        fs::write(&nested_part, b"stale").unwrap();
+        File::options()
+            .write(true)
+            .open(&nested_part)
+            .unwrap()
+            .set_modified(now - std::time::Duration::from_secs(300))
+            .unwrap();
+        assert_eq!(
+            remove_stale_part_files(dir.path(), std::time::Duration::from_secs(600)).unwrap(),
+            1
+        );
+        assert!(!recent_part.exists());
+        assert!(nested_part.exists());
+        assert_eq!(
+            remove_stale_part_files(dir.path(), std::time::Duration::ZERO).unwrap(),
+            1
+        );
+        assert!(!nested_part.exists());
     }
 }

@@ -20,6 +20,9 @@ pub enum BackendEvent {
     OwnUserLoaded(UserId),
     OwnProfileLoaded(OwnProfile),
     LoggedOut,
+    LogoutFailed {
+        message: String,
+    },
 
     ChatsLoaded {
         filter: ChatFilter,

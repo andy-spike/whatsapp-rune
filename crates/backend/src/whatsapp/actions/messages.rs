@@ -382,16 +382,22 @@ pub(crate) fn track_keep_result(
     target: &MessageId,
     stanza_id: String,
     previous_kept: bool,
+    target_kept: bool,
 ) {
     let action = PendingAction::Keep {
         chat: chat.clone(),
         target: target.clone(),
         previous_kept,
+        target_kept,
     };
-    if let crate::whatsapp::core::ActionAckState::Nacked(code) =
-        core.take_ack_or_nack_or_register(stanza_id, action.clone())
-    {
-        ingest::rollback_action(core, action, &code);
+    match core.take_ack_or_nack_or_register(stanza_id, action.clone()) {
+        crate::whatsapp::core::ActionAckState::Nacked(code) => {
+            ingest::rollback_action(core, action, &code);
+        }
+        crate::whatsapp::core::ActionAckState::Acked => {
+            super::commit_confirmed_action(core, action);
+        }
+        crate::whatsapp::core::ActionAckState::Pending => {}
     }
 }
 
@@ -572,7 +578,9 @@ pub async fn keep_message(
         && core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true);
     if changed {
         core.emit_message(&chat, &id);
-        core.wake_expiry();
+        if keep {
+            core.wake_expiry();
+        }
     }
     let rollback = |core: &Core| {
         if changed && core.checked(core.store.set_message_kept(&chat, &id, previous)) == Some(true) {
@@ -603,7 +611,7 @@ pub async fn keep_message(
     }
     .await;
     match sent {
-        Ok(stanza_id) => track_keep_result(&core, &chat, &id, stanza_id, previous),
+        Ok(stanza_id) => track_keep_result(&core, &chat, &id, stanza_id, previous, keep),
         Err(error) => {
             rollback(&core);
             tracing::warn!(error = %error, keep, "could not update message keep state");

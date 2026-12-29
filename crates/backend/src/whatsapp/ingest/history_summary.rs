@@ -527,13 +527,6 @@ pub(super) fn is_group_admin(
             canonical == author.id
         }
     };
-    if group
-        .owner
-        .as_ref()
-        .is_some_and(|owner| matches_author(owner.as_str()))
-    {
-        return true;
-    }
     group
         .participants
         .iter()

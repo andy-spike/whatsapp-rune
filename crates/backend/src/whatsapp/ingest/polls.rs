@@ -137,7 +137,19 @@ pub(super) fn poll_vote_inner(
         .checked(core.store.get_message_secret(&chat, target))
         .flatten()
     else {
-        return ReplayOutcome::Applied;
+        if allow_restage {
+            stage_poll_vote(
+                core,
+                &chat,
+                target,
+                author,
+                voter_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+        }
+        return ReplayOutcome::Deferred;
     };
     let creator_wire = core.wire_sender(&message);
     let creators = identity_candidates(
@@ -341,7 +353,19 @@ pub(super) fn event_response_inner(
         .checked(core.store.get_message_secret(&chat, target))
         .flatten()
     else {
-        return ReplayOutcome::Applied;
+        if allow_restage {
+            stage_event_response(
+                core,
+                &chat,
+                target,
+                author,
+                responder_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+        }
+        return ReplayOutcome::Deferred;
     };
     let creator_wire = core.wire_sender(&message);
     let creators = identity_candidates(
@@ -361,18 +385,7 @@ pub(super) fn event_response_inner(
     ) else {
         return ReplayOutcome::Applied;
     };
-    let Some(status) = payload.response.and_then(|response| match response {
-        wa::message::event_response_message::EventResponseType::Going => {
-            Some(EventRsvpStatus::Going)
-        }
-        wa::message::event_response_message::EventResponseType::NotGoing => {
-            Some(EventRsvpStatus::NotGoing)
-        }
-        wa::message::event_response_message::EventResponseType::Maybe => {
-            Some(EventRsvpStatus::Maybe)
-        }
-        _ => None,
-    }) else {
+    let Some(status) = payload.response.and_then(event_rsvp_status_of) else {
         return ReplayOutcome::Applied;
     };
     let timestamp = payload

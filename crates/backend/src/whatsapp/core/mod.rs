@@ -316,6 +316,7 @@ pub enum PendingAction {
         chat: ChatId,
         target: MessageId,
         previous_kept: bool,
+        target_kept: bool,
     },
 }
 

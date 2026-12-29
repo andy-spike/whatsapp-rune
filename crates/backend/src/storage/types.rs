@@ -112,6 +112,10 @@ pub enum PendingMutationKind {
         label_id: String,
         labeled: bool,
     },
+    Keep {
+        keep: bool,
+        admin: bool,
+    },
     EventEdit {
         name: String,
         description: Option<String>,

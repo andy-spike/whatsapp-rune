@@ -65,7 +65,12 @@ pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
                 core.emit_message(&chat, &id);
             }
         }
-        PendingAction::PinChange { .. } | PendingAction::Keep { .. } => {}
+        PendingAction::PinChange { .. } => {}
+        PendingAction::Keep { target_kept, .. } => {
+            if !target_kept {
+                core.wake_expiry();
+            }
+        }
     }
 }
 

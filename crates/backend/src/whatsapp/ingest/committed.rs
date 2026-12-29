@@ -287,8 +287,18 @@ pub(super) fn scheduled_envelope(
         return None;
     }
     let chat = core.resolve_merged(chat);
-    let maybe_reveal = core.checked(core.store.get_pending_scheduled_reveal(&reveal_key_id))?;
+    let maybe_reveal = core.checked(
+        core.store
+            .get_pending_scheduled_reveal_for_chat(&chat, &reveal_key_id),
+    )?;
     if let Some(reveal) = maybe_reveal {
+        if reveal
+            .chat_id
+            .as_ref()
+            .is_some_and(|rc| core.resolve_merged(rc) != chat)
+        {
+            return None;
+        }
         let Ok(key_bytes): Result<[u8; 32], _> = reveal.reveal_key.as_slice().try_into() else {
             return None;
         };
@@ -316,7 +326,10 @@ pub(super) fn scheduled_envelope(
             )
         });
         if !had_failure && !core.is_fenced(epoch) {
-            let _ = core.checked(core.store.delete_pending_scheduled_reveal(&reveal_key_id));
+            let _ = core.checked(
+                core.store
+                    .delete_pending_scheduled_reveal_for_chat(reveal.chat_id.as_ref(), &reveal_key_id),
+            );
         }
         return signal;
     }
@@ -353,18 +366,59 @@ pub fn scheduled_revealed(
     use whatsapp_rust::types::message::MessageSource;
     use whatsapp_rust::wacore::scheduled::ScheduledMessage;
     let reveal_key_id = revealed.reveal_key_id.as_str();
-    let maybe_env = core.checked(core.store.get_incoming_scheduled_envelope(reveal_key_id))?;
-    let Some(env) = maybe_env else {
-        let pending = crate::storage::PendingScheduledReveal {
-            reveal_key_id: reveal_key_id.to_owned(),
-            chat_id: revealed.chat.as_ref().map(|j| chat_id(core, j)),
-            reveal_key: revealed.reveal_key.as_bytes().to_vec(),
-            scheduled_at: revealed.scheduled_at.map(|s| s as i64),
-            created_at: now(),
-        };
-        let _ = core.checked(core.store.save_pending_scheduled_reveal(&pending));
-        return None;
+    let expected_chat = revealed
+        .chat
+        .as_ref()
+        .map(|j| core.resolve_merged(&chat_id(core, j)));
+    let env = match expected_chat.as_ref() {
+        Some(target_chat) => {
+            let Some(env) = core.checked(
+                core.store
+                    .get_incoming_scheduled_envelope_for_chat(target_chat, reveal_key_id),
+            )? else {
+                let pending = crate::storage::PendingScheduledReveal {
+                    reveal_key_id: reveal_key_id.to_owned(),
+                    chat_id: Some(target_chat.clone()),
+                    reveal_key: revealed.reveal_key.as_bytes().to_vec(),
+                    scheduled_at: revealed.scheduled_at.map(|s| s as i64),
+                    created_at: now(),
+                };
+                let _ = core.checked(core.store.save_pending_scheduled_reveal(&pending));
+                return None;
+            };
+            if core.resolve_merged(&env.chat_id) != *target_chat {
+                return None;
+            }
+            env
+        }
+        None => {
+            let mut envelopes = core.checked(
+                core.store
+                    .list_incoming_scheduled_envelopes_by_key(reveal_key_id),
+            )?;
+            if envelopes.is_empty() {
+                let pending = crate::storage::PendingScheduledReveal {
+                    reveal_key_id: reveal_key_id.to_owned(),
+                    chat_id: None,
+                    reveal_key: revealed.reveal_key.as_bytes().to_vec(),
+                    scheduled_at: revealed.scheduled_at.map(|s| s as i64),
+                    created_at: now(),
+                };
+                let _ = core.checked(core.store.save_pending_scheduled_reveal(&pending));
+                return None;
+            }
+            if envelopes.len() > 1 {
+                tracing::warn!(
+                    reveal_key_id,
+                    count = envelopes.len(),
+                    "ambiguous scheduled message reveal without chat"
+                );
+                return None;
+            }
+            envelopes.pop().unwrap()
+        }
     };
+    let env_chat_id = env.chat_id.clone();
     let Ok(proto) = whatsapp_rust::waproto::codec::message_decode(&env.raw_proto) else {
         tracing::warn!(
             reveal_key_id,
@@ -380,7 +434,7 @@ pub fn scheduled_revealed(
         );
         return None;
     };
-    let chat = core.resolve_merged(&env.chat_id);
+    let chat = expected_chat.unwrap_or_else(|| core.resolve_merged(&env_chat_id));
     let chat_jid = jid::parse(chat.as_str())?;
     let sender_jid = env
         .wire_sender
@@ -436,7 +490,10 @@ pub fn scheduled_revealed(
         )
     });
     if !had_failure && !core.is_fenced(epoch) {
-        let _ = core.checked(core.store.delete_incoming_scheduled_envelope(reveal_key_id));
+        let _ = core.checked(
+            core.store
+                .delete_incoming_scheduled_envelope_for_chat(&env_chat_id, reveal_key_id),
+        );
     }
     signal
 }

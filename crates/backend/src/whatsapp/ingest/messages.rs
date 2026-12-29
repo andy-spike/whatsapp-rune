@@ -361,7 +361,7 @@ pub(super) fn ingest_new_message(
     }
     sanitize_synced_outgoing_view_once(&mut new);
     let scrubbed_vo = new.outgoing && new.view_once;
-    let raw_bytes = (!scrubbed_vo).then(|| inbound.message.get_base_message().encode_to_vec());
+    let raw_bytes = (!scrubbed_vo).then(|| sanitize_raw_proto_for_ingest(inbound.message.get_base_message().encode_to_vec()));
     {
         let _guard = super::core::lock(&core.writes);
         if core.is_fenced(epoch) {
@@ -687,7 +687,7 @@ pub(super) fn message_with_mode_at(
             None
         }
         Content::Keep { target, keep } => {
-            keep_changed(core, &chat, &MessageId::new(target), keep, group, &author);
+            keep_changed_at(core, &chat, &MessageId::new(target), keep, group, &author, ts);
             None
         }
         Content::EphemeralSetting { duration_secs } => {

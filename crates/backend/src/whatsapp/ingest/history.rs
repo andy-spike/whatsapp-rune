@@ -162,7 +162,7 @@ fn history_conversation_for_sync_at(
     let is_initial_bootstrap = is_initial_bootstrap_sync(sync_type);
 
     let (
-        chat, summary, updated_ids, added, new_ids, existing_chat_existed,
+        chat, summary, updated_ids, added, new_ids, secret_ids, existing_chat_existed,
         media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo,
     ) = {
         let _guard = super::core::lock(&core.writes);
@@ -180,8 +180,8 @@ fn history_conversation_for_sync_at(
         )?;
         let PreparedHistory {
             new: mut new_items, raw, media_sha256, wire_senders, changes,
-            existing_updates, existing_reactions, secrets, scrub_view_once,
-            scheduled_changed, any_ephemeral,
+            existing_updates, existing_reactions, existing_kept, existing_addons,
+            secrets, scrub_view_once, scheduled_changed, any_ephemeral,
         } = prepare_history_entries(
             core, &chat, group, filtered_entries.as_deref().unwrap_or(&entries),
             unread_count, is_initial_bootstrap, existing_chat.as_ref(), conversation_timestamp,
@@ -203,10 +203,19 @@ fn history_conversation_for_sync_at(
         if core.is_fenced(epoch) {
             return None;
         }
+        let secret_ids: Vec<MessageId> = secrets.iter().map(|(id, _)| id.clone()).collect();
         let mut updated_ids = core.checked(core.store.commit_history_conversation_with_secrets(
             &chat, &existing_updates, &new_items, &raw, &wire_senders, &secrets,
         ))?;
         let scrubbed_vo = scrub_history_view_once_ids(core, &chat, &scrub_view_once);
+        apply_existing_history_kept_and_addons(
+            core,
+            &chat,
+            existing_kept,
+            existing_addons,
+            &mut updated_ids,
+            epoch,
+        )?;
         for (id, reaction, ts) in existing_reactions {
             if core.is_fenced(epoch) {
                 return None;
@@ -224,7 +233,7 @@ fn history_conversation_for_sync_at(
             core, &chat, group, conversation, is_initial_bootstrap, existing_chat,
         );
         (
-            chat, summary, updated_ids, added, new_ids, existing_chat_existed,
+            chat, summary, updated_ids, added, new_ids, secret_ids, existing_chat_existed,
             media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo,
         )
     };
@@ -266,6 +275,14 @@ fn history_conversation_for_sync_at(
         }
         apply_pending_mutations(core, &chat, id);
     }
+    for id in &secret_ids {
+        if core.is_fenced(epoch) {
+            return None;
+        }
+        if !new_ids.contains(id) && !updated_ids.contains(id) {
+            apply_pending_mutations(core, &chat, id);
+        }
+    }
     for (author, change, admin, ts) in changes {
         if core.is_fenced(epoch) {
             return None;
@@ -284,7 +301,7 @@ fn history_conversation_for_sync_at(
             Content::Pin { target, pin, duration_secs } => {
                 apply_pin_event_for(core, &chat, &MessageId::new(target), pin, duration_secs, ts, group, &author);
             }
-            Content::Keep { target, keep } => keep_changed(core, &chat, &MessageId::new(target), keep, group, &author),
+            Content::Keep { target, keep } => keep_changed_at(core, &chat, &MessageId::new(target), keep, group, &author, ts),
             Content::EphemeralSetting { duration_secs } => {
                 if existing_chat_existed && !is_initial_bootstrap {
                     continue;
@@ -315,6 +332,8 @@ pub struct PreparedHistory {
     pub changes: Vec<(Author, Content, bool, i64)>,
     pub existing_updates: Vec<HistoryExistingUpdate>,
     pub existing_reactions: Vec<(MessageId, Reaction, i64)>,
+    pub(super) existing_kept: Vec<MessageId>,
+    pub(super) existing_addons: Vec<HistoryExistingAddons>,
     pub secrets: Vec<(MessageId, Vec<u8>)>,
     pub scrub_view_once: Vec<MessageId>,
     pub scheduled_changed: bool,
@@ -334,14 +353,7 @@ pub fn prepare_history_entries(
 ) -> Option<PreparedHistory> {
     let own = core.own();
     let author_of = |from_me: bool, participant: Option<&str>| -> Author {
-        let id = if from_me {
-            own.id()
-        } else {
-            participant
-                .filter(|p| !p.is_empty())
-                .map_or_else(|| chat.0.clone(), |p| core.canonical_str(p))
-        };
-        Author { id, from_me }
+        history_author_of(core, &own, chat, from_me, participant)
     };
     let candidate_ids: Vec<MessageId> = {
         let mut seen: HashSet<MessageId> = HashSet::new();
@@ -371,6 +383,8 @@ pub fn prepare_history_entries(
     let mut changes: Vec<(Author, Content, bool, i64)> = Vec::new();
     let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
     let mut existing_reactions: Vec<(MessageId, Reaction, i64)> = Vec::new();
+    let mut existing_kept: Vec<MessageId> = Vec::new();
+    let mut existing_addons: Vec<HistoryExistingAddons> = Vec::new();
     let mut secrets: Vec<(MessageId, Vec<u8>)> = Vec::new();
     let mut scrub_view_once: Vec<MessageId> = Vec::new();
     let mut batch_authors: std::collections::HashMap<MessageId, Author> =
@@ -395,59 +409,11 @@ pub fn prepare_history_entries(
             .and_then(jid::parse)
             .map(|jid| jid.to_non_ad_string());
         let message = entry.message.as_option();
-        if let Some(meta) =
-            whatsapp_rust::wacore::scheduled::ScheduledMessageMetadata::from_history(entry)
-            && core
-                .checked(
-                    core.store
-                        .get_scheduled_by_reveal(meta.reveal_key_id.as_str()),
-                )
-                .flatten()
-                .is_none()
-        {
-            let preview = message
-                .and_then(|msg| match convert::classify(msg) {
-                    Content::Message { kind, .. } => Some(kind.preview()),
-                    Content::ScheduledEnvelope { .. } => {
-                        let key = meta.reveal_key.as_ref()?;
-                        let env =
-                            whatsapp_rust::wacore::scheduled::ScheduledMessage::from_message(msg)?;
-                        let opened = env.open(key).ok()?;
-                        match convert::classify(&opened) {
-                            Content::Message { kind, .. } => Some(kind.preview()),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                })
-                .filter(|text| !text.is_empty())
-                .unwrap_or_else(|| "Scheduled message".to_owned());
-            let scheduled = crate::domain::ScheduledMessageItem {
-                id: id.clone(),
-                chat_id: chat.clone(),
-                preview,
-                send_at: meta.scheduled_at as i64,
-                reveal_key_id: meta.reveal_key_id.to_string(),
-                reveal_key: meta
-                    .reveal_key
-                    .as_ref()
-                    .map(|k| k.as_bytes().to_vec())
-                    .unwrap_or_default(),
-                created_at: entry
-                    .message_timestamp
-                    .and_then(normalize_secs)
-                    .unwrap_or_else(now),
-                state: crate::domain::ScheduledState::Scheduled,
-            };
-            if core
-                .checked(core.store.save_scheduled_message(&scheduled))
-                .is_some()
-            {
-                scheduled_changed = true;
-            }
+        if save_history_scheduled_if_missing(core, chat, &id, entry, message) {
+            scheduled_changed = true;
         }
-        if let Some(message) = message
-            && let Some(secret) = convert::message_secret(message)
+        if message.is_some()
+            && let Some(secret) = entry_message_secret(entry, message)
         {
             let allow_secret = match existing_map.get(&id) {
                 Some(existing) if existing.kind != MessageKind::Unavailable => {
@@ -526,6 +492,21 @@ pub fn prepare_history_entries(
                             receipt,
                         });
                     }
+                    if entry_is_kept(entry)
+                        && !existing.kept
+                        && !existing.deleted
+                        && !existing.view_once
+                        && !mark_deleted
+                    {
+                        existing_kept.push(id.clone());
+                    }
+                    if !entry.poll_updates.is_empty() || !entry.event_responses.is_empty() {
+                        existing_addons.push(HistoryExistingAddons {
+                            id: id.clone(),
+                            poll_updates: entry.poll_updates.clone(),
+                            event_responses: entry.event_responses.clone(),
+                        });
+                    }
                     if !entry.reactions.is_empty() {
                         for (reaction, r_ts) in
                             build_history_reactions(core, &entry.reactions, &author_of)
@@ -591,6 +572,9 @@ pub fn prepare_history_entries(
                 };
                 new_item.deleted = revoked;
                 new_item.starred = entry.starred.unwrap_or(false);
+                new_item.kept = entry_is_kept(entry) && !revoked && !view_once;
+                apply_history_poll_updates(core, &mut new_item.kind, &entry.poll_updates, &author_of);
+                apply_history_event_responses(core, &mut new_item.kind, &entry.event_responses, &author_of);
                 apply_history_reactions(core, &mut new_item, &entry.reactions, &author_of);
                 if !entry.reactions.is_empty() {
                     for (reaction, r_ts) in
@@ -610,7 +594,7 @@ pub fn prepare_history_entries(
                 }
                 sanitize_synced_outgoing_view_once(&mut new_item);
                 if let Some(message) = message && !(new_item.outgoing && new_item.view_once) {
-                    let bytes = message.get_base_message().encode_to_vec();
+                    let bytes = sanitize_raw_proto_for_ingest(message.get_base_message().encode_to_vec());
                     if let Some(hash) = actions::media_file_sha256(message) {
                         media_sha256.push((id.clone(), hash.to_vec()));
                     }
@@ -677,6 +661,9 @@ pub fn prepare_history_entries(
                     ReceiptState::Read
                 };
                 new_item.starred = entry.starred.unwrap_or(false);
+                new_item.kept = entry_is_kept(entry) && !view_once;
+                apply_history_poll_updates(core, &mut new_item.kind, &entry.poll_updates, &author_of);
+                apply_history_event_responses(core, &mut new_item.kind, &entry.event_responses, &author_of);
                 apply_history_reactions(core, &mut new_item, &entry.reactions, &author_of);
                 if !entry.reactions.is_empty() {
                     for (reaction, r_ts) in
@@ -696,7 +683,7 @@ pub fn prepare_history_entries(
                 }
                 sanitize_synced_outgoing_view_once(&mut new_item);
                 if let Some(content_msg) = content_msg && !(new_item.outgoing && new_item.view_once) {
-                    let bytes = content_msg.get_base_message().encode_to_vec();
+                    let bytes = sanitize_raw_proto_for_ingest(content_msg.get_base_message().encode_to_vec());
                     if let Some(hash) = actions::media_file_sha256(content_msg) {
                         media_sha256.push((id.clone(), hash.to_vec()));
                     }
@@ -760,6 +747,8 @@ pub fn prepare_history_entries(
         changes,
         existing_updates,
         existing_reactions,
+        existing_kept,
+        existing_addons,
         secrets,
         scrub_view_once,
         scheduled_changed,

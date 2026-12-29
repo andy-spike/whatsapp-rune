@@ -358,7 +358,7 @@ fn m9_early_nack_rolls_back_pin_and_keep_actions() {
     );
 
     core.record_nack("EARLY-KEEP", "479");
-    track_keep_result(&core, &chat, &msg_id, "EARLY-KEEP".into(), false);
+    track_keep_result(&core, &chat, &msg_id, "EARLY-KEEP".into(), false, true);
     assert!(!store.get_message(&chat, &msg_id).unwrap().unwrap().kept);
 
     let mut events = Vec::new();

@@ -152,6 +152,9 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                     }
                     ReplayOutcome::Applied
                 }
+                PendingMutationKind::Keep { keep, admin } => keep_changed_inner(
+                    core, chat, target, keep, chat.as_str().ends_with("@g.us"), &author, admin, mutation.timestamp, false,
+                ),
                 PendingMutationKind::EventEdit {
                     name, description, start_time, end_time, location_name,
                     location_address, join_link, canceled, extra_guests_allowed,
@@ -611,6 +614,7 @@ fn revoke_inner(
     ReplayOutcome::Applied
 }
 
+#[cfg(test)]
 pub fn keep_changed(
     core: &Core,
     chat: &ChatId,
@@ -619,26 +623,60 @@ pub fn keep_changed(
     group: bool,
     author: &Author,
 ) {
+    keep_changed_at(core, chat, target, keep, group, author, now());
+}
+
+pub(super) fn keep_changed_at(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    keep: bool,
+    group: bool,
+    author: &Author,
+    ts: i64,
+) {
+    let _ = keep_changed_inner(core, chat, target, keep, group, author, false, ts, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keep_changed_inner(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    keep: bool,
+    group: bool,
+    author: &Author,
+    admin: bool,
+    ts: i64,
+    allow_restage: bool,
+) -> ReplayOutcome {
     let (chat, changed) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(chat);
-        let Some(target_msg) = core.get_message(&chat, target) else {
-            return;
-        };
+        let target_msg = core.get_message(&chat, target);
+        if target_msg.as_ref().is_none_or(|m| m.kind == MessageKind::Unavailable) {
+            if allow_restage {
+                let stage_admin = group && !keep && core.get_group(&chat).is_some_and(|info| is_group_admin(core, &info, author));
+                stage_pending_mutation(core, &chat, target, author, ts, PendingMutationKind::Keep { keep, admin: stage_admin });
+            }
+            return ReplayOutcome::Deferred;
+        }
+        let target_msg = target_msg.unwrap();
         if target_msg.deleted
             || target_msg.view_once
             || (keep && target_msg.ephemeral_expiration == 0)
         {
-            return;
+            return ReplayOutcome::Applied;
         }
         if group && !keep {
             let allowed = author.from_me
                 || author.wrote(core, &target_msg)
+                || admin
                 || core
                     .get_group(&chat)
                     .is_some_and(|info| is_group_admin(core, &info, author));
             if !allowed {
-                return;
+                return ReplayOutcome::Applied;
             }
         }
         let changed = core.checked(core.store.set_message_kept(&chat, target, keep)) == Some(true);
@@ -648,6 +686,7 @@ pub fn keep_changed(
         core.emit_message(&chat, target);
         core.wake_expiry();
     }
+    ReplayOutcome::Applied
 }
 
 pub fn react(

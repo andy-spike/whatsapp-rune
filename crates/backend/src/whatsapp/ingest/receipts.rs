@@ -138,19 +138,8 @@ pub fn fail_pending_actions_on_disconnect(core: &Core) {
                     "Couldn't confirm reaction before disconnecting. Try again.",
                 );
             }
-            PendingAction::PinChange { chat, label, .. } => {
-                let chat = core.resolve_merged(&chat);
-                core.error(
-                    Some(chat),
-                    format!("Couldn't confirm {label} change before disconnecting. Try again."),
-                );
-            }
-            PendingAction::Keep { chat, .. } => {
-                let chat = core.resolve_merged(&chat);
-                core.error(
-                    Some(chat),
-                    "Couldn't confirm keep change before disconnecting. Try again.",
-                );
+            PendingAction::PinChange { .. } | PendingAction::Keep { .. } => {
+                rollback_action(core, action, "connection lost");
             }
         }
     }
@@ -221,19 +210,20 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
             chat,
             target,
             previous_kept,
+            target_kept,
         } => {
             let chat = core.resolve_merged(&chat);
-            tracing::warn!(code = %code, previous_kept, "keep change rejected by server");
+            tracing::warn!(code = %code, previous_kept, target_kept, "keep change rejected by server");
             if core.checked(core.store.set_message_kept(&chat, &target, previous_kept))
                 == Some(true)
             {
                 core.emit_message(&chat, &target);
                 core.wake_expiry();
             }
-            let fallback = if previous_kept {
-                "Couldn't unkeep the message. Try again."
-            } else {
+            let fallback = if target_kept {
                 "Couldn't keep the message. Try again."
+            } else {
+                "Couldn't unkeep the message. Try again."
             };
             core.error(
                 Some(chat),

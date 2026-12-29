@@ -240,6 +240,7 @@ fn m9_server_ack_nack_rolls_back_pin_and_keep_and_disconnect_reports_error() {
                 chat: chat.clone(),
                 target: msg.id.clone(),
                 previous_kept: false,
+                target_kept: true,
             },
         )
         .is_none()
@@ -282,19 +283,22 @@ fn m9_server_ack_nack_rolls_back_pin_and_keep_and_disconnect_reports_error() {
                 chat: chat.clone(),
                 target: msg.id.clone(),
                 previous_kept: true,
+                target_kept: false,
             },
         )
         .is_none()
     );
     ingest::fail_pending_actions_on_disconnect(&core);
     let dc_events = drain(&app);
+    assert!(core.get_chat(&chat).unwrap().pinned_messages.is_empty());
+    assert!(store.get_message(&chat, &msg.id).unwrap().unwrap().kept);
     assert!(dc_events.iter().any(|e| matches!(
         e,
-        BackendEvent::Error { message, .. } if message.contains("pin change")
+        BackendEvent::Error { message, .. } if message.contains("pin")
     )));
     assert!(dc_events.iter().any(|e| matches!(
         e,
-        BackendEvent::Error { message, .. } if message.contains("keep change")
+        BackendEvent::Error { message, .. } if message.contains("unkeep")
     )));
 }
 

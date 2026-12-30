@@ -194,6 +194,15 @@ impl AppUiState {
             return purged;
         }
         if self
+            .camera
+            .chat
+            .as_ref()
+            .is_some_and(|c| locked_ids.contains(c))
+        {
+            self.close_camera_dialog();
+            purged = true;
+        }
+        if self
             .media
             .lightbox
             .state()

@@ -480,6 +480,7 @@ impl AppUiState {
             self.stop_audio_playback();
             self.close_lightbox();
             self.close_video_lightbox();
+            changed |= self.close_status_viewer_for_lock();
             self.media.pending_view_once_open.clear();
             changed |= self.audio_step(AudioEvent::ClearPendingPlayback);
             self.lock_chat_access();

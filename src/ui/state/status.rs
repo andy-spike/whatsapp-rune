@@ -193,6 +193,16 @@ impl AppUiState {
         self.status.status_viewer_last_tick = ViewerClock::Unset;
     }
 
+    pub fn close_status_viewer_for_lock(&mut self) -> bool {
+        let was_open = self.status.status_viewer.is_open();
+        let had_timing = self.status.status_viewer_progress != 0.0
+            || self.status.status_viewer_elapsed != 0.0
+            || self.status.status_viewer_last_tick.get().is_some();
+        self.status.status_viewer.close();
+        self.reset_status_viewer_timing();
+        was_open || had_timing
+    }
+
     pub fn ensure_status_media_download(&mut self) -> bool {
         let Some((author, index)) = self
             .status
@@ -231,6 +241,11 @@ impl AppUiState {
     }
 
     pub fn poll_status_viewer(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.is_app_lock_locked() {
+            let closed = self.close_status_viewer_for_lock();
+            tx.cancel_wake(STATUS_VIEWER_WAKE_KEY);
+            return closed;
+        }
         if self.status.status_viewer.is_none() {
             let had_timing = self.status.status_viewer_progress != 0.0
                 || self.status.status_viewer_elapsed != 0.0

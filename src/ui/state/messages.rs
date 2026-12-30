@@ -17,8 +17,8 @@ impl AppUiState {
     }
 
     pub fn set_message_kept(&mut self, chat: &ChatId, id: &MessageId, keep: bool) {
-        if let Some(msg) = self.message_mut(chat, id) {
-            msg.kept = keep;
+        if keep && let Some(msg) = self.message_mut(chat, id) {
+            msg.kept = true;
         }
         self.dispatch(UiCommand::KeepMessage {
             chat: chat.clone(),

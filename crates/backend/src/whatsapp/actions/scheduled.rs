@@ -275,6 +275,7 @@ pub async fn schedule_send(
         reveal_key,
         created_at: now(),
         state: ScheduledState::Publishing,
+        ephemeral_expiration: ephemeral,
     };
     if core
         .checked(core.store.save_scheduled_message(&item))
@@ -438,9 +439,7 @@ pub fn scheduled_posted(core: &Core, reveal_key_id: &str, was_posted: bool) {
                 } else {
                     core.effective_now()
                 };
-                let ephemeral_expiration = core
-                    .get_chat(&chat_id)
-                    .map_or(0, |summary| summary.ephemeral_expiration);
+                let ephemeral_expiration = item.ephemeral_expiration;
                 let ephemeral_start = if ephemeral_expiration > 0 {
                     msg_ts
                 } else {
@@ -609,6 +608,7 @@ mod tests {
             reveal_key: vec![1; 32],
             created_at: 1,
             state: ScheduledState::Scheduled,
+            ephemeral_expiration: 0,
         };
         store.save_scheduled_message(&item).unwrap();
         scheduled_posted(&core, "rk1", false);
@@ -651,6 +651,7 @@ mod tests {
             reveal_key: vec![2; 32],
             created_at: 1,
             state: ScheduledState::Scheduled,
+            ephemeral_expiration: 0,
         };
         store.save_scheduled_message(&item).unwrap();
         scheduled_posted(&core, "rk2", true);
@@ -720,6 +721,7 @@ mod tests {
             reveal_key: vec![9; 32],
             created_at: 1,
             state: ScheduledState::Publishing,
+            ephemeral_expiration: 0,
         };
         store.save_scheduled_message(&item).unwrap();
         assert_eq!(store.mark_publishing_scheduled_unconfirmed().unwrap(), 1);
@@ -738,7 +740,7 @@ mod tests {
         core.set_own(jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
         let chat = ChatId::new("15550001111@s.whatsapp.net");
         let mut summary = core.blank_chat(&chat);
-        summary.ephemeral_expiration = 86_400;
+        summary.ephemeral_expiration = 0;
         store.upsert_chat(&summary).unwrap();
         let past_send_at = now() - 120;
         let item = ScheduledMessageItem {
@@ -750,6 +752,7 @@ mod tests {
             reveal_key: vec![3; 32],
             created_at: past_send_at - 600,
             state: ScheduledState::Scheduled,
+            ephemeral_expiration: 86_400,
         };
         store.save_scheduled_message(&item).unwrap();
         scheduled_posted(&core, "rk3", true);

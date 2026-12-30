@@ -227,6 +227,7 @@ async fn flush_offline_queue_processes_all_kinds_in_fifo_order() {
             reveal_key: vec![1],
             created_at: now(),
             state: ScheduledState::Scheduled,
+            ephemeral_expiration: 0,
         })
         .unwrap();
     let actions = vec![
@@ -464,6 +465,7 @@ async fn flush_cancel_scheduled_handles_rejected_and_indeterminate() {
                 reveal_key: vec![1],
                 created_at: now(),
                 state: ScheduledState::Scheduled,
+                ephemeral_expiration: 0,
             })
             .unwrap();
     }

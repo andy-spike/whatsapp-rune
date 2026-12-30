@@ -2,8 +2,20 @@ use super::*;
 
 pub const GROUP_HISTORY_MESSAGE_LIMIT: usize = 100;
 
-pub fn history_message_info(chat: &ChatId, message: &MessageItem) -> Option<wa::WebMessageInfo> {
-    if message.deleted || message.ephemeral_expiration > 0 {
+pub fn history_message_info(
+    chat: &ChatId,
+    message: &MessageItem,
+    participant_wire: Option<&str>,
+) -> Option<wa::WebMessageInfo> {
+    if message.deleted || message.view_once || message.ephemeral_expiration > 0 {
+        return None;
+    }
+    if message.outgoing
+        && !matches!(
+            message.receipt,
+            ReceiptState::Sent | ReceiptState::Delivered | ReceiptState::Read
+        )
+    {
         return None;
     }
     let MessageKind::Text(text) = &message.kind else {
@@ -18,7 +30,10 @@ pub fn history_message_info(chat: &ChatId, message: &MessageItem) -> Option<wa::
     key.id = Some(message.id.0.clone());
     key.from_me = Some(message.outgoing);
     if !message.outgoing {
-        key.participant = Some(message.sender_id.0.clone());
+        let participant = participant_wire
+            .filter(|wire| !wire.trim().is_empty())
+            .unwrap_or(message.sender_id.0.as_str());
+        key.participant = Some(participant.to_owned());
     }
     let mut body = wa::Message::default();
     body.conversation = Some(text.clone());
@@ -30,15 +45,19 @@ pub fn history_message_info(chat: &ChatId, message: &MessageItem) -> Option<wa::
     Some(info)
 }
 
-pub fn build_group_history_messages(
+pub fn build_group_history_messages_with(
     chat: &ChatId,
     items: &[MessageItem],
+    resolve_participant: impl Fn(&MessageItem) -> String,
 ) -> Vec<wa::WebMessageInfo> {
     let mut sorted: Vec<&MessageItem> = items.iter().collect();
     sorted.sort_by_key(|m| m.cursor());
     let mut messages: Vec<wa::WebMessageInfo> = sorted
         .into_iter()
-        .filter_map(|message| history_message_info(chat, message))
+        .filter_map(|message| {
+            let participant = (!message.outgoing).then(|| resolve_participant(message));
+            history_message_info(chat, message, participant.as_deref())
+        })
         .collect();
     let excess = messages.len().saturating_sub(GROUP_HISTORY_MESSAGE_LIMIT);
     if excess > 0 {
@@ -47,11 +66,19 @@ pub fn build_group_history_messages(
     messages
 }
 
+#[cfg(test)]
+pub fn build_group_history_messages(
+    chat: &ChatId,
+    items: &[MessageItem],
+) -> Vec<wa::WebMessageInfo> {
+    build_group_history_messages_with(chat, items, |message| message.sender_id.0.clone())
+}
+
 pub fn group_history_messages(core: &Core, chat: &ChatId) -> Vec<wa::WebMessageInfo> {
     let items = core
         .checked(core.store.list_messages(chat, None, 200))
         .unwrap_or_default();
-    build_group_history_messages(chat, &items)
+    build_group_history_messages_with(chat, &items, |message| core.wire_sender(message))
 }
 
 pub fn history_share_label(outcome: &GroupHistoryShareOutcome) -> String {

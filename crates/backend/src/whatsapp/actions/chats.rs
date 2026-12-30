@@ -8,9 +8,7 @@ pub fn clear_chat(
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
     let range = capture_chat_message_range(&core, &chat);
-    let cutoff = range
-        .as_ref()
-        .map_or(core.effective_now(), |r| core.effective_now().max(r.last_message_timestamp));
+    let cutoff = range.as_ref().map_or(0, |r| r.last_message_timestamp);
     clear_queued_offline_sends(&core, &chat);
     super::ingest::remove_chat(&core, &chat, cutoff, true, delete_starred);
     let chat = core.resolve_merged(&chat);
@@ -665,9 +663,7 @@ pub fn delete_chat(
         .filter(|item| item.state != ScheduledState::Rejected)
         .collect();
     let range = capture_chat_message_range(&core, &chat);
-    let cutoff = range
-        .as_ref()
-        .map_or(core.effective_now(), |r| core.effective_now().max(r.last_message_timestamp));
+    let cutoff = range.as_ref().map_or(0, |r| r.last_message_timestamp);
     clear_queued_offline_sends(&core, &chat);
     super::ingest::remove_chat(&core, &chat, cutoff, false, true);
     let chat = core.resolve_merged(&chat);

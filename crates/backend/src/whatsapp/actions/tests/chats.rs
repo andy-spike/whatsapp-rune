@@ -449,9 +449,9 @@ async fn keep_message_rolls_back_when_offline() {
     actions::keep_message(rig.core.clone(), None, chat.clone(), id.clone(), false).await;
     assert!(rig.stored(ANA, "KP1").unwrap().kept);
     let events = rig.events();
-    assert!(!events.iter().any(|event| matches!(
+    assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::MessageUpserted(msg) if msg.id == id
+        BackendEvent::MessageUpserted(msg) if msg.id == id && msg.kept
     )));
     assert!(events.iter().any(|event| matches!(
         event,
@@ -547,6 +547,7 @@ async fn delete_chat_offline_warns_about_active_scheduled_messages_only() {
             reveal_key: vec![1, 2, 3],
             created_at: 1_900_000_000,
             state: ScheduledState::Scheduled,
+            ephemeral_expiration: 0,
         })
         .unwrap();
     store
@@ -559,6 +560,7 @@ async fn delete_chat_offline_warns_about_active_scheduled_messages_only() {
             reveal_key: vec![4, 5, 6],
             created_at: 1_900_000_000,
             state: ScheduledState::Rejected,
+            ephemeral_expiration: 0,
         })
         .unwrap();
     let mut events = Vec::new();

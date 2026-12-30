@@ -491,7 +491,7 @@ pub fn delete_message(
         });
     if message.is_some() && (unsent || !for_everyone) {
         let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &id));
-        super::ingest::remove_message(&core, &chat, &id);
+        super::remove_message_locally(&core, &chat, &id);
     }
     let persisted = delete_for_me_kind
         .as_ref()

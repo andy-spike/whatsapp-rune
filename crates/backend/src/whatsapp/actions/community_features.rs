@@ -113,28 +113,49 @@ pub async fn load_community_members(
     }
 }
 
-pub fn remove_member_from_cached_groups(core: &Core, user: &UserId) {
-    let mut chats: Vec<ChatId> = Vec::new();
-    for filter in [ChatFilter::All, ChatFilter::Archived, ChatFilter::Locked] {
-        if let Some(list) = core.checked(core.store.list_chats(filter)) {
-            for chat in list {
-                if !chats.contains(&chat.id) {
-                    chats.push(chat.id);
+pub fn remove_member_from_cached_groups(core: &Core, community: &ChatId, user: &UserId) {
+    let community = ChatId::new(core.canonical_str(community.as_str()));
+    let user_canonical = core.canonical_str(user.as_str());
+    let updated: Vec<GroupInfo> = {
+        let _guard = lock(&core.writes);
+        let mut chats: Vec<ChatId> = Vec::new();
+        for filter in [ChatFilter::All, ChatFilter::Archived, ChatFilter::Locked] {
+            if let Some(list) = core.checked(core.store.list_chats(filter)) {
+                for chat in list {
+                    if !chats.contains(&chat.id) {
+                        chats.push(chat.id);
+                    }
                 }
             }
         }
-    }
-    for chat in chats {
-        let Some(mut group) = core.get_group(&chat) else {
-            continue;
-        };
-        let before = group.participants.len();
-        group.participants.retain(|participant| &participant.id != user);
-        if group.participants.len() != before
-            && core.checked(core.store.upsert_group(&group)).is_some()
-        {
-            core.emit(BackendEvent::GroupInfoLoaded(group));
+        let mut updated = Vec::new();
+        for chat in chats {
+            let Some(mut group) = core.get_group(&chat) else {
+                continue;
+            };
+            let matches_community = core.canonical_str(chat.as_str()) == community.0
+                || group
+                    .linked_parent_id
+                    .as_ref()
+                    .is_some_and(|parent| core.canonical_str(parent.as_str()) == community.0);
+            if !matches_community {
+                continue;
+            }
+            let before = group.participants.len();
+            group.participants.retain(|participant| {
+                participant.id != *user
+                    && core.canonical_str(participant.id.as_str()) != user_canonical
+            });
+            if group.participants.len() != before
+                && core.checked(core.store.upsert_group(&group)).is_some()
+            {
+                updated.push(group);
+            }
         }
+        updated
+    };
+    for group in updated {
+        core.emit(BackendEvent::GroupInfoLoaded(group));
     }
 }
 
@@ -171,7 +192,7 @@ pub async fn remove_community_member(
         Ok(responses) => {
             let failures = participant_errors(&responses);
             if failures.is_empty() {
-                remove_member_from_cached_groups(&core, &user);
+                remove_member_from_cached_groups(&core, &community, &user);
                 core.emit(BackendEvent::Toast {
                     message: "Removed from the community".to_owned(),
                     is_error: false,

@@ -38,6 +38,7 @@ fn scheduled_item(chat: &ChatId, id: &str) -> ScheduledMessageItem {
         reveal_key: vec![1, 2, 3],
         created_at: now(),
         state: ScheduledState::Scheduled,
+        ephemeral_expiration: 0,
     }
 }
 

@@ -588,6 +588,8 @@ pub async fn keep_message(
         {
             core.emit_message(&chat, &id);
             core.wake_expiry();
+        } else if !keep {
+            core.emit_message(&chat, &id);
         }
     };
     let Some(client) = client else {
@@ -715,6 +717,64 @@ pub async fn mark_view_once_opened(
             }
         }
     }
+}
+
+pub(super) fn remove_message_locally(core: &Core, chat: &ChatId, id: &MessageId) {
+    let (chat, deleted, redacted_quotes, updated_summary) = {
+        let _guard = lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let (deleted, redacted_quotes) = core
+            .checked(core.store.delete_message_collecting_quotes(&chat, id))
+            .unwrap_or((false, Vec::new()));
+        let updated_summary = if deleted {
+            core.get_chat(&chat).and_then(|mut summary| {
+                let newest = core.checked(core.store.list_messages(&chat, None, 1))?;
+                match newest.last() {
+                    Some(message) => set_last(&mut summary, message),
+                    None => {
+                        summary.last_message_ts = 0;
+                        summary.last_message_preview.clear();
+                        summary.last_mentions.clear();
+                        summary.last_sender = None;
+                        summary.last_media = None;
+                        summary.last_message_outgoing = false;
+                        summary.last_receipt = None;
+                    }
+                }
+                if let Some(remaining) =
+                    core.checked(core.store.count_unread_incoming_after(&chat, 0))
+                {
+                    let marked = core
+                        .checked(core.store.is_marked_unread(&chat))
+                        .unwrap_or(false);
+                    summary.unread_count = if marked {
+                        summary.unread_count.min(remaining).max(1)
+                    } else {
+                        summary.unread_count.min(remaining)
+                    };
+                }
+                core.checked(core.store.upsert_chat(&summary))
+                    .map(|_| summary)
+            })
+        } else {
+            None
+        };
+        (chat, deleted, redacted_quotes, updated_summary)
+    };
+    if !deleted {
+        return;
+    }
+    core.emit(BackendEvent::MessageRemoved {
+        chat,
+        message_id: id.clone(),
+    });
+    if let Some(summary) = updated_summary {
+        core.emit_chat(summary);
+    }
+    for (q_chat, q_id) in redacted_quotes {
+        core.emit_message(&q_chat, &q_id);
+    }
+    super::retry_pending_file_deletes(core);
 }
 
 pub async fn finish_view_once_media(core: Arc<Core>, chat: ChatId, id: MessageId) {

@@ -28,6 +28,7 @@ mod pump;
 mod screen_actions;
 mod screen_share;
 mod state;
+mod stop_all;
 mod tasks;
 mod video_actions;
 mod video_state;
@@ -53,6 +54,8 @@ mod tests_controls;
 mod tests_mute;
 #[cfg(test)]
 mod tests_ronda12;
+#[cfg(test)]
+mod tests_ronda15;
 #[cfg(test)]
 mod tests_screen;
 #[cfg(test)]

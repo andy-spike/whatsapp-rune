@@ -60,6 +60,7 @@ pub(super) enum LocalVideoEvent {
     StopScreen,
     ScreenStopped,
     CaptureFailed,
+    StopAll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +164,27 @@ pub(super) fn step_local_video(
             effects.push(LocalVideoEffect::Publish);
             LocalVideoState::Off
         }
-        (LocalVideoState::Off, LocalVideoEvent::CaptureFailed) => LocalVideoState::Off,
+        (LocalVideoState::Off, LocalVideoEvent::CaptureFailed)
+        | (LocalVideoState::Off, LocalVideoEvent::StopAll) => LocalVideoState::Off,
+        (LocalVideoState::Camera, LocalVideoEvent::StopAll)
+        | (LocalVideoState::Screen { .. }, LocalVideoEvent::StopAll)
+        | (LocalVideoState::StoppingScreen { .. }, LocalVideoEvent::StopAll) => {
+            effects.extend([
+                LocalVideoEffect::Publish,
+                LocalVideoEffect::StopCapture,
+                LocalVideoEffect::StopLocalVideoPlane,
+            ]);
+            LocalVideoState::Off
+        }
+        (LocalVideoState::StartingScreen { .. }, LocalVideoEvent::StopAll) => {
+            effects.extend([
+                LocalVideoEffect::Publish,
+                LocalVideoEffect::StopCapture,
+                LocalVideoEffect::ReleaseScreen,
+                LocalVideoEffect::StopLocalVideoPlane,
+            ]);
+            LocalVideoState::Off
+        }
         _ => state,
     };
     if next != state

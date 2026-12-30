@@ -8,9 +8,27 @@ fn screen_share_supported(handle: &CallHandle) -> bool {
         .is_some_and(|snapshot| snapshot.media == "video")
 }
 
-async fn stop_capture_async(io: &Arc<dyn VoipVideoIo>) {
+pub(super) async fn stop_capture_async(io: &Arc<dyn VoipVideoIo>) {
     let io = io.clone();
     let _ = tokio::task::spawn_blocking(move || io.stop_screen()).await;
+}
+
+fn effective_screen_return_to(
+    inner: &Arc<Mutex<VoipInner>>,
+    seq: u64,
+    fallback: ScreenReturnRole,
+) -> ScreenReturnRole {
+    let guard = lock_voip(inner);
+    match &guard.slot {
+        CallSlot::Active(active) if active.seq == seq => match active.local_video {
+            LocalVideoState::Screen { return_to }
+            | LocalVideoState::StartingScreen { return_to }
+            | LocalVideoState::StoppingScreen { return_to } => return_to,
+            LocalVideoState::Off => ScreenReturnRole::Off,
+            LocalVideoState::Camera => fallback,
+        },
+        _ => ScreenReturnRole::Off,
+    }
 }
 
 async fn restart_camera_async(
@@ -33,11 +51,13 @@ pub(super) async fn stop_capture_then_lock(
 
 async fn rollback_started_capture(
     core: &Arc<Core>,
+    inner: &Arc<Mutex<VoipInner>>,
+    seq: u64,
     io: &Arc<dyn VoipVideoIo>,
     return_to: ScreenReturnRole,
 ) -> Result<(), String> {
     stop_capture_async(io).await;
-    match return_to {
+    match effective_screen_return_to(inner, seq, return_to) {
         ScreenReturnRole::Off => Ok(()),
         ScreenReturnRole::Camera => restart_camera_async(io, core.settings().video_camera)
             .await
@@ -109,7 +129,7 @@ async fn restore_after_screen(
     io: &Arc<dyn VoipVideoIo>,
     return_to: ScreenReturnRole,
 ) -> Result<(), String> {
-    match return_to {
+    match effective_screen_return_to(inner, seq, return_to) {
         ScreenReturnRole::Camera => {
             match restart_camera_async(io, core.settings().video_camera).await {
                 Ok(()) => {
@@ -273,7 +293,7 @@ pub(super) fn start_screen_share_task(
                 _ => "Couldn't start screen sharing.".to_owned(),
             };
             let cancelled = cancel.is_cancelled();
-            let restore = rollback_started_capture(&core, &io, return_to).await;
+            let restore = rollback_started_capture(&core, &inner, seq, &io, return_to).await;
             if let Some(state) = fail_screen_start(&inner, seq, &cancel) {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
@@ -283,7 +303,7 @@ pub(super) fn start_screen_share_task(
             return Err(message);
         }
         if cancel.is_cancelled() {
-            let restore = rollback_started_capture(&core, &io, return_to).await;
+            let restore = rollback_started_capture(&core, &inner, seq, &io, return_to).await;
             if let Some(state) = fail_screen_start(&inner, seq, &cancel) {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
@@ -294,7 +314,7 @@ pub(super) fn start_screen_share_task(
         if matches!(return_to, ScreenReturnRole::Off) {
             if let Err(error) = handle.start_video(io.source(), io.sink()).await {
                 tracing::warn!(%error, "could not enable video plane for screen sharing");
-                let restore = rollback_started_capture(&core, &io, return_to).await;
+                let restore = rollback_started_capture(&core, &inner, seq, &io, return_to).await;
                 if let Some(state) = fail_screen_start(&inner, seq, &cancel) {
                     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
                 }
@@ -309,7 +329,7 @@ pub(super) fn start_screen_share_task(
             if enabled_plane {
                 let _ = handle.stop_video().await;
             }
-            let restore = rollback_started_capture(&core, &io, return_to).await;
+            let restore = rollback_started_capture(&core, &inner, seq, &io, return_to).await;
             if let Some(state) = fail_screen_start(&inner, seq, &cancel) {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
@@ -323,7 +343,8 @@ pub(super) fn start_screen_share_task(
                     if enabled_plane {
                         let _ = handle.stop_video().await;
                     }
-                    let restore = rollback_started_capture(&core, &io, return_to).await;
+                    let restore =
+                        rollback_started_capture(&core, &inner, seq, &io, return_to).await;
                     if let Some(state) = fail_screen_start(&inner, seq, &cancel) {
                         core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
                     }
@@ -359,7 +380,8 @@ pub(super) fn start_screen_share_task(
                 if enabled_plane {
                     let _ = handle.stop_video().await;
                 }
-                let restore = rollback_started_capture(&core, &io, return_to).await;
+                let restore =
+                    rollback_started_capture(&core, &inner, seq, &io, return_to).await;
                 if let Some(state) = fail_screen_start(&inner, seq, &cancel) {
                     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
                 }

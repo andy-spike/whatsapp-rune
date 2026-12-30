@@ -427,6 +427,9 @@ fn shutdown(s: &mut AppUiState) {
     .unwrap_or(true);
     if first {
         s.clear_pending_attachments();
+        s.stop_audio_playback();
+        s.close_lightbox();
+        s.close_video_lightbox();
     }
     if first && s.runtime.bridge.is_some() {
         s.dispatch(UiCommand::Shutdown);

@@ -44,34 +44,37 @@ fn open_item(s: &mut AppUiState, chat: ChatId, id: MessageId) {
     else {
         return;
     };
-    if let Some(url) = message_urls(&message).into_iter().next() {
-        open_link(&url);
-        return;
-    }
-    let Some(media) = message.kind.media() else {
-        return;
-    };
-    if let Some(path) = ready_path(s, media) {
-        match &message.kind {
-            MessageKind::Image { caption, .. } => {
-                let mut state = crate::ui::state::LightboxState::for_message(
-                    &message,
-                    path.clone(),
-                    caption.clone(),
-                );
-                if let Some(natural) = crate::ui::media::displayed_dimensions(&state.path) {
-                    state.natural = Some(natural);
+    if let Some(media) = message.kind.media() {
+        if let Some(path) = ready_path(s, media) {
+            match &message.kind {
+                MessageKind::Image { caption, .. } => {
+                    let mut state = crate::ui::state::LightboxState::for_message(
+                        &message,
+                        path.clone(),
+                        caption.clone(),
+                    );
+                    if let Some(natural) = crate::ui::media::displayed_dimensions(&state.path) {
+                        state.natural = Some(natural);
+                    }
+                    s.open_lightbox(state);
                 }
-                s.open_lightbox(state);
+                MessageKind::Video { .. } => {
+                    let state = crate::ui::state::VideoLightboxState::for_message(&message, path);
+                    s.open_video_lightbox(state);
+                }
+                _ => open_external(s, &path),
             }
-            _ => open_external(s, &path),
+            return;
+        }
+        if media.status != MediaStatus::DeletedPermanently
+            && !matches!(media.status, MediaStatus::Downloading(_))
+        {
+            request_global_media_download(s, &chat, &id);
         }
         return;
     }
-    if media.status != MediaStatus::DeletedPermanently
-        && !matches!(media.status, MediaStatus::Downloading(_))
-    {
-        request_global_media_download(s, &chat, &id);
+    if let Some(url) = message_urls(&message).into_iter().next() {
+        open_link(&url);
     }
 }
 

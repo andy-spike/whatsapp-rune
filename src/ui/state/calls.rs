@@ -184,6 +184,7 @@ pub enum CallEvent {
     StopCallVideo,
     StartScreenShare,
     StopScreenShare,
+    StopAllLocalVideo,
     AcceptCallVideo,
     DismissVideoPrompt,
     CamerasLoaded(Vec<CallCamera>),
@@ -447,40 +448,24 @@ impl CallsState {
                     }
                 }
             }
-            CallEvent::StartCallVideo => {
-                if matches!(self.active, ActiveCallPhase::Active { .. }) {
-                    Effect::changed(true).command(UiCommand::StartCallVideo)
-                } else {
-                    Effect::none()
+            CallEvent::StartCallVideo
+            | CallEvent::StopCallVideo
+            | CallEvent::StartScreenShare
+            | CallEvent::StopScreenShare
+            | CallEvent::StopAllLocalVideo
+            | CallEvent::AcceptCallVideo => {
+                if !matches!(self.active, ActiveCallPhase::Active { .. }) {
+                    return Effect::none();
                 }
-            }
-            CallEvent::StopCallVideo => {
-                if matches!(self.active, ActiveCallPhase::Active { .. }) {
-                    Effect::changed(true).command(UiCommand::StopCallVideo)
-                } else {
-                    Effect::none()
-                }
-            }
-            CallEvent::StartScreenShare => {
-                if matches!(self.active, ActiveCallPhase::Active { .. }) {
-                    Effect::changed(true).command(UiCommand::StartCallScreenShare)
-                } else {
-                    Effect::none()
-                }
-            }
-            CallEvent::StopScreenShare => {
-                if matches!(self.active, ActiveCallPhase::Active { .. }) {
-                    Effect::changed(true).command(UiCommand::StopCallScreenShare)
-                } else {
-                    Effect::none()
-                }
-            }
-            CallEvent::AcceptCallVideo => {
-                if matches!(self.active, ActiveCallPhase::Active { .. }) {
-                    Effect::changed(true).command(UiCommand::AcceptCallVideo)
-                } else {
-                    Effect::none()
-                }
+                let cmd = match event {
+                    CallEvent::StartCallVideo => UiCommand::StartCallVideo,
+                    CallEvent::StopCallVideo => UiCommand::StopCallVideo,
+                    CallEvent::StartScreenShare => UiCommand::StartCallScreenShare,
+                    CallEvent::StopScreenShare => UiCommand::StopCallScreenShare,
+                    CallEvent::StopAllLocalVideo => UiCommand::StopAllCallVideo,
+                    _ => UiCommand::AcceptCallVideo,
+                };
+                Effect::changed(true).command(cmd)
             }
             CallEvent::DismissVideoPrompt => {
                 if let Some(call) = self.active.call() {

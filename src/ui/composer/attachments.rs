@@ -332,6 +332,13 @@ pub(super) fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -
 }
 
 fn quote_preview(s: &AppUiState, quote: &QuotedMessage) -> String {
+    if quote
+        .remote_jid
+        .as_ref()
+        .is_some_and(|c| s.is_chat_locked_hidden(c))
+    {
+        return "Message from a locked chat".to_owned();
+    }
     let Some(active) = s.chat.active_chat.id() else {
         return quote.preview.clone();
     };
@@ -399,10 +406,23 @@ pub(super) fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
         ("Editing message".to_owned(), None)
     } else {
         let quote = s.composer.reply()?;
-        (
-            format!("Replying to {}", phone_display(&quote.sender_name)),
-            Some(quote_preview(s, quote)),
-        )
+        let locked_remote = quote
+            .remote_jid
+            .as_ref()
+            .is_some_and(|c| s.is_chat_locked_hidden(c));
+        if locked_remote {
+            (
+                "Replying to locked chat".to_owned(),
+                Some("Message from a locked chat".to_owned()),
+            )
+        } else {
+            let sender = if quote.from_me {
+                "You".to_owned()
+            } else {
+                phone_display(&quote.sender_name)
+            };
+            (format!("Replying to {sender}"), Some(quote_preview(s, quote)))
+        }
     };
     let mut body = col()
         .grow(1.0)

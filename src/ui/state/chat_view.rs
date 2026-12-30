@@ -679,3 +679,27 @@ pub struct ChatState {
     pub pin_banner_index: usize,
     pub event_plus_ones: HashMap<(ChatId, MessageId), bool>,
 }
+
+impl ChatState {
+    pub fn rebind_chat(&mut self, from: &ChatId, into: &ChatId) {
+        let mut bumped = Vec::new();
+        for (chat_id, list) in &mut self.messages {
+            let mut changed = false;
+            for msg in list {
+                if let Some(quote) = msg.reply_to.as_mut()
+                    && quote.remote_jid.as_ref() == Some(from)
+                {
+                    quote.remote_jid = (chat_id != into).then(|| into.clone());
+                    changed = true;
+                }
+            }
+            if changed {
+                bumped.push(chat_id.clone());
+            }
+        }
+        for chat_id in bumped {
+            let version = self.messages_version.entry(chat_id).or_insert(0);
+            *version = version.wrapping_add(1);
+        }
+    }
+}

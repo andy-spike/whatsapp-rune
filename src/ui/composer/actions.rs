@@ -27,11 +27,19 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
             s.push_toast("Message is no longer available to edit", true);
             return false;
         }
+        let mut picked = s.composer.composer_mentions.clone();
+        if let Some(original) = s.message(&chat, &message_id) {
+            for mention in &original.mentions {
+                picked.push((mention.token.clone(), mention.token.clone(), mention.clone()));
+            }
+        }
+        let (text, mentions) = encode_mentions(&body, &picked);
         s.composer_step(ComposerEvent::EndEdit);
         s.dispatch(UiCommand::EditMessage {
             chat,
             message_id,
-            text: body,
+            text,
+            mentions,
         });
         true
     } else if has_attachments {

@@ -10,13 +10,13 @@ use crate::ui::state::CallEvent;
 pub(crate) fn locked_call_stop_event(call: &ActiveCallState) -> Option<CallEvent> {
     if matches!(
         call.local_video_state,
-        CallLocalVideoState::Screen | CallLocalVideoState::StartingScreen { .. }
-    ) {
-        Some(CallEvent::StopScreenShare)
-    } else if matches!(call.local_video_state, CallLocalVideoState::Camera)
-        || call.video.local_camera_on()
+        CallLocalVideoState::Screen
+            | CallLocalVideoState::StartingScreen { .. }
+            | CallLocalVideoState::StoppingScreen { .. }
+            | CallLocalVideoState::Camera
+    ) || call.video.local_camera_on()
     {
-        Some(CallEvent::StopCallVideo)
+        Some(CallEvent::StopAllLocalVideo)
     } else {
         None
     }

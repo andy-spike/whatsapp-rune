@@ -438,6 +438,8 @@ impl AppUiState {
                 .or_insert(presence);
         }
         self.composer.rebind_chat(&from, &into_id);
+        self.chat.rebind_chat(&from, &into_id);
+        self.composer.rebind_remote_reply(&from, &into_id, self.chat.active_chat.id());
         self.audio.rebind_chat(&from, &into_id);
         if let Some((chat, _)) = self.dialogs.pin_picker_for.state_mut()
             && chat == &from

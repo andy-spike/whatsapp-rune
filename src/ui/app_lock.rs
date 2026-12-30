@@ -522,7 +522,7 @@ fn lock_call_card(s: &AppUiState, t: &WhatsAppTheme) -> El {
                     Button::new("Stop sharing")
                         .variant(ButtonVariant::Outline)
                         .on_press(|s: &mut AppUiState| {
-                            s.calls_step(CallEvent::StopScreenShare);
+                            s.calls_step(CallEvent::StopAllLocalVideo);
                         })
                         .build(k)
                         .key("app-lock-stop-sharing"),
@@ -549,7 +549,7 @@ fn lock_call_card(s: &AppUiState, t: &WhatsAppTheme) -> El {
                     Button::new("Turn off camera")
                         .variant(ButtonVariant::Outline)
                         .on_press(|s: &mut AppUiState| {
-                            s.calls_step(CallEvent::StopCallVideo);
+                            s.calls_step(CallEvent::StopAllLocalVideo);
                         })
                         .build(k)
                         .key("app-lock-stop-camera"),

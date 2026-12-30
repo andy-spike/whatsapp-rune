@@ -208,7 +208,14 @@ impl AppUiState {
             }
             self.composer.draft_entries.insert(into.clone(), draft.clone());
         }
+        for (chat_id, draft) in &mut self.composer.draft_entries {
+            if let Some(reply) = draft.reply.as_mut()
+                && reply.remote_jid.as_ref() == Some(from)
+            {
+                reply.remote_jid = (chat_id != into).then(|| into.clone());
+            }
+        }
         self.bump_chats_version();
-        (source, merged)
+        (source, self.composer.draft_entries.get(into).cloned())
     }
 }

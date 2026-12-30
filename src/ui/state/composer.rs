@@ -326,6 +326,28 @@ impl ComposerState {
         }
     }
 
+    pub fn rebind_remote_reply(
+        &mut self,
+        from: &ChatId,
+        into: &ChatId,
+        active_chat: Option<&ChatId>,
+    ) {
+        match &mut self.mode {
+            ComposerMode::Reply(quote) if quote.remote_jid.as_ref() == Some(from) => {
+                quote.remote_jid = (active_chat != Some(into)).then(|| into.clone());
+            }
+            ComposerMode::Editing {
+                chat,
+                stashed_reply: Some(quote),
+                ..
+            } if quote.remote_jid.as_ref() == Some(from) => {
+                let target = if chat == from { into } else { &*chat };
+                quote.remote_jid = (target != into).then(|| into.clone());
+            }
+            _ => {}
+        }
+    }
+
     pub fn clear_stashed_reply_matching(&mut self, chat: &ChatId, id: Option<&MessageId>) {
         if let ComposerMode::Editing {
             chat: edit_chat,

@@ -1,6 +1,6 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use whatsapp_rust::prelude::wa;
-use whatsapp_rust::waproto::protobuf::{Message as ProtoMessage, MessageField, RECURSION_LIMIT};
+use whatsapp_rust::waproto::protobuf::{Message as ProtoMessage, MessageField};
 
 use super::super::SqliteChatStore;
 use super::super::sql::to_json;
@@ -104,142 +104,22 @@ pub(crate) enum RawQuoteScrub {
     Undecodable,
 }
 
-fn clear_quoted_message(msg: &mut wa::Message, depth: u32) -> bool {
-    if depth >= RECURSION_LIMIT {
-        return false;
-    }
-    let mut changed = false;
-    macro_rules! clear_ctx {
-        ($($field:ident),+ $(,)?) => {
-            $(
-                if let Some(inner) = msg.$field.as_option_mut()
-                    && let Some(ctx) = inner.context_info.as_option_mut()
-                    && ctx.quoted_message.is_set()
-                {
-                    ctx.quoted_message = MessageField::none();
-                    changed = true;
-                }
-            )+
-        };
-    }
-    clear_ctx!(
-        extended_text_message,
-        image_message,
-        video_message,
-        ptv_message,
-        audio_message,
-        document_message,
-        sticker_message,
-        location_message,
-        live_location_message,
-        contact_message,
-        contacts_array_message,
-        buttons_message,
-        buttons_response_message,
-        list_message,
-        list_response_message,
-        template_message,
-        template_button_reply_message,
-        interactive_message,
-        interactive_response_message,
-        poll_creation_message,
-        poll_creation_message_v2,
-        poll_creation_message_v3,
-        product_message,
-        order_message,
-        group_invite_message,
-        event_message,
-        sticker_pack_message,
-        newsletter_admin_invite_message,
-        poll_creation_message_v5,
-        poll_creation_message_v6,
-        call,
-        request_phone_number_message,
-        message_history_bundle,
-        album_message,
-        poll_result_snapshot_message,
-        rich_response_message,
-        message_history_notice,
-        newsletter_follower_invite_message_v2,
-        poll_result_snapshot_message_v3,
-        event_invite_message,
-        split_payment_message,
-        music_message,
-        instant_image_message,
-        request_location_message,
-        instant_video_message,
-        payment_details_message,
-    );
-    macro_rules! recurse_wrapper {
-        ($($wrapper:ident),+ $(,)?) => {
-            $(
-                if let Some(wrapper) = msg.$wrapper.as_option_mut()
-                    && let Some(inner) = wrapper.message.as_option_mut()
-                {
-                    changed |= clear_quoted_message(inner, depth + 1);
-                }
-            )+
-        };
-    }
-    recurse_wrapper!(
-        ephemeral_message,
-        view_once_message,
-        view_once_message_v2,
-        view_once_message_v2_extension,
-        device_sent_message,
-        document_with_caption_message,
-        edited_message,
-        group_mentioned_message,
-        bot_invoke_message,
-        lottie_sticker_message,
-        event_cover_image,
-        status_mention_message,
-        poll_creation_option_image_message,
-        associated_child_message,
-        group_status_mention_message,
-        poll_creation_message_v4,
-        status_add_yours,
-        group_status_message,
-        limit_sharing_message,
-        bot_task_message,
-        question_message,
-        group_status_message_v2,
-        bot_forwarded_message,
-        question_reply_message,
-        newsletter_admin_profile_message,
-        newsletter_admin_profile_message_v2,
-        spoiler_message,
-        newsletter_admin_profile_status_message,
-        bot_platform_registration_success_message,
-        newsletter_scheduled_message,
-        acp2_setting_message,
-        audio_sticker_message,
-        bot_group_participant_message,
-        comment_message,
-    );
-    if let Some(payment) = msg.send_payment_message.as_option_mut()
-        && let Some(note) = payment.note_message.as_option_mut()
-    {
-        changed |= clear_quoted_message(note, depth + 1);
-    }
-    if let Some(payment) = msg.request_payment_message.as_option_mut()
-        && let Some(note) = payment.note_message.as_option_mut()
-    {
-        changed |= clear_quoted_message(note, depth + 1);
-    }
-    if let Some(proto) = msg.protocol_message.as_option_mut()
-        && let Some(inner) = proto.edited_message.as_option_mut()
-    {
-        changed |= clear_quoted_message(inner, depth + 1);
-    }
-    changed
+fn clear_quoted_message(msg: &mut wa::Message) -> bool {
+    crate::proto_walk::visit_context_info_mut(msg, &mut |ctx| {
+        if ctx.quoted_message.is_set() {
+            ctx.quoted_message = MessageField::none();
+            true
+        } else {
+            false
+        }
+    })
 }
 
 pub(crate) fn scrub_quoted_message_from_raw_proto(raw: &[u8]) -> RawQuoteScrub {
     let Ok(mut msg) = <wa::Message as ProtoMessage>::decode_from_slice(raw) else {
         return RawQuoteScrub::Undecodable;
     };
-    if clear_quoted_message(&mut msg, 0) {
+    if clear_quoted_message(&mut msg) {
         RawQuoteScrub::Scrubbed(msg.encode_to_vec())
     } else {
         RawQuoteScrub::Unchanged

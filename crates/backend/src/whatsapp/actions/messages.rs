@@ -690,9 +690,7 @@ pub async fn mark_view_once_opened(
         super::retry_pending_file_deletes(&core);
         core.refresh_preview(&chat);
         core.emit_message(&chat, &id);
-        for (q_chat, q_id) in redacted_quotes {
-            core.emit_message(&q_chat, &q_id);
-        }
+        core.emit_messages(redacted_quotes);
         if should_send_played {
             match client {
                 None => {
@@ -771,9 +769,7 @@ pub(super) fn remove_message_locally(core: &Core, chat: &ChatId, id: &MessageId)
     if let Some(summary) = updated_summary {
         core.emit_chat(summary);
     }
-    for (q_chat, q_id) in redacted_quotes {
-        core.emit_message(&q_chat, &q_id);
-    }
+    core.emit_messages(redacted_quotes);
     super::retry_pending_file_deletes(core);
 }
 
@@ -785,8 +781,6 @@ pub async fn finish_view_once_media(core: Arc<Core>, chat: ChatId, id: MessageId
         super::retry_pending_file_deletes(&core);
         core.refresh_preview(&chat);
         core.emit_message(&chat, &id);
-        for (q_chat, q_id) in redacted_quotes {
-            core.emit_message(&q_chat, &q_id);
-        }
+        core.emit_messages(redacted_quotes);
     }
 }

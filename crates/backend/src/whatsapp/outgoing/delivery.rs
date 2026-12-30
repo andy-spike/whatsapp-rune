@@ -187,25 +187,9 @@ fn apply_ephemeral_expiration_bounded(message: &mut wa::Message, expiration: u32
     if message.set_ephemeral_expiration(expiration) {
         return;
     }
-    macro_rules! try_wrapper {
-        ($field:ident) => {
-            if let Some(wrapper) = message.$field.as_option_mut()
-                && let Some(inner) = wrapper.message.as_option_mut()
-            {
-                apply_ephemeral_expiration_bounded(inner, expiration, depth + 1);
-                return;
-            }
-        };
+    if let Some(inner) = crate::proto_walk::unwrap_first_inner_mut(message) {
+        apply_ephemeral_expiration_bounded(inner, expiration, depth + 1);
     }
-    try_wrapper!(associated_child_message);
-    try_wrapper!(view_once_message);
-    try_wrapper!(view_once_message_v2);
-    try_wrapper!(view_once_message_v2_extension);
-    try_wrapper!(document_with_caption_message);
-    try_wrapper!(ephemeral_message);
-    try_wrapper!(group_mentioned_message);
-    try_wrapper!(edited_message);
-    try_wrapper!(lottie_sticker_message);
 }
 
 pub async fn send(

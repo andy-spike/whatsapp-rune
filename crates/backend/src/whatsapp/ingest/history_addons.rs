@@ -125,15 +125,9 @@ pub(super) fn emit_scrubbed_view_once(
             core.emit_message(chat, id);
         }
     }
-    let mut seen = HashSet::new();
-    for (q_chat, q_id) in redacted_quotes {
-        if q_chat == *chat && (scrubbed_ids.contains(&q_id) || skip_ids.contains(&q_id)) {
-            continue;
-        }
-        if seen.insert((q_chat.clone(), q_id.clone())) {
-            core.emit_message(&q_chat, &q_id);
-        }
-    }
+    core.emit_messages(redacted_quotes.into_iter().filter(|(q_chat, q_id)| {
+        !(q_chat == chat && (scrubbed_ids.contains(q_id) || skip_ids.contains(q_id)))
+    }));
 }
 
 pub(super) fn entry_message_secret(

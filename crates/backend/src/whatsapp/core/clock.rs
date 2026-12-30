@@ -5,6 +5,7 @@ use super::{Core, lock, now};
 const MIN_VALID_SERVER_TS: i64 = 1_577_836_800;
 const MAX_VALID_SERVER_TS: i64 = 4_102_444_800;
 const CLOCK_DEADBAND_SECS: i64 = 300;
+#[cfg(test)]
 const CLOCK_AHEAD_THRESHOLD_SECS: i64 = 86_400;
 const LIVE_QUORUM_SAMPLES: usize = 3;
 const LIVE_QUORUM_AGREEMENT_SECS: i64 = 120;
@@ -161,11 +162,6 @@ impl Core {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn observe_server_timestamp(&self, ts: i64) {
-        self.observe_authoritative_server_timestamp(ts);
-    }
-
     #[cfg(test)]
     pub(crate) fn seed_server_clock_for_test(
         &self,
@@ -190,7 +186,7 @@ impl Core {
         lock(&self.server_clock).effective_now(local)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn clock_ahead(&self) -> bool {
         matches!(
             lock(&self.server_clock).offset_secs,

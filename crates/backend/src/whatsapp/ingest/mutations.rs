@@ -569,9 +569,7 @@ fn revoke_inner(
     };
     if marked {
         core.emit_message(&chat, target);
-        for (q_chat, q_id) in redacted_quotes {
-            core.emit_message(&q_chat, &q_id);
-        }
+        core.emit_messages(redacted_quotes);
         if !original.outgoing && original.receipt != ReceiptState::Read && !original.deleted {
             core.update_chat(&chat, |summary| {
                 let newest = core

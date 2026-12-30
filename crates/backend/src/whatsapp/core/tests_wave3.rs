@@ -48,12 +48,13 @@ fn wipe_epoch_quarantine_and_history_import_wait_coordinate_safely() {
     assert!(!core.is_quarantined());
     assert!(!core.is_fenced(e0));
 
-    let (import_epoch, guard) = core.begin_history_import().expect("import allowed");
+    let (import_epoch, guard) = core.begin_blocking_db_work().expect("import allowed");
     assert_eq!(import_epoch, e0);
-    assert!(!core.wait_for_history_imports(Duration::from_millis(25)));
+    assert!(!core.wait_for_blocking_db_work(Duration::from_millis(25)));
 
     let waiter_core = core.clone();
-    let waiter = std::thread::spawn(move || waiter_core.wait_for_history_imports(Duration::from_secs(2)));
+    let waiter =
+        std::thread::spawn(move || waiter_core.wait_for_blocking_db_work(Duration::from_secs(2)));
     std::thread::sleep(Duration::from_millis(20));
     drop(guard);
     assert!(waiter.join().unwrap());
@@ -61,7 +62,7 @@ fn wipe_epoch_quarantine_and_history_import_wait_coordinate_safely() {
     core.set_quarantined(true);
     assert!(core.is_quarantined());
     assert!(core.is_fenced(e0));
-    assert!(core.begin_history_import().is_none());
+    assert!(core.begin_blocking_db_work().is_none());
 
     core.set_quarantined(false);
     let e1 = core.advance_wipe_epoch();

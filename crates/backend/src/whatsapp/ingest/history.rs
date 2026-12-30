@@ -51,7 +51,7 @@ pub fn history_stream(
     Ok(canonical_history_chats(core, synced))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn history(core: &Core, data: &wa::HistorySync) -> Vec<(ChatId, usize)> {
     if core.is_quarantined() {
         return Vec::new();
@@ -90,7 +90,7 @@ fn sweep_pending_mutations(core: &Core, epoch: u64) {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn history_conversation(
     core: &Core,
     conversation: &wa::Conversation,
@@ -98,6 +98,7 @@ pub fn history_conversation(
     history_conversation_for_sync(core, conversation, None)
 }
 
+#[cfg(test)]
 pub fn history_conversation_for_sync(
     core: &Core,
     conversation: &wa::Conversation,

@@ -39,8 +39,6 @@ pub struct BlockingDbGuard {
     tracker: Arc<(Mutex<usize>, Condvar)>,
 }
 
-pub type HistoryImportGuard = BlockingDbGuard;
-
 impl Drop for BlockingDbGuard {
     fn drop(&mut self) {
         let (count_lock, cvar) = &*self.tracker;
@@ -119,22 +117,10 @@ impl Core {
         true
     }
 
-    #[allow(dead_code)]
-    pub fn begin_history_import(&self) -> Option<(u64, HistoryImportGuard)> {
-        self.begin_blocking_db_work()
-    }
-
-    #[allow(dead_code)]
-    pub fn wait_for_history_imports(&self, timeout: Duration) -> bool {
-        self.wait_for_blocking_db_work(timeout)
-    }
-
-    #[allow(dead_code)]
     pub fn request_offline_flush(&self) {
         self.offline_flush_requested.store(true, Ordering::Release);
     }
 
-    #[allow(dead_code)]
     pub fn schedule_offline_flush(&self) {
         self.offline_flush_requested.store(true, Ordering::Release);
         self.offline_flush_wake.notify_one();
@@ -148,12 +134,10 @@ impl Core {
         self.offline_flush_wake.notified()
     }
 
-    #[allow(dead_code)]
     pub fn take_offline_flush_requested(&self) -> bool {
         self.offline_flush_requested.swap(false, Ordering::AcqRel)
     }
 
-    #[allow(dead_code)]
     pub fn upload_memory_permits(&self) -> &Arc<tokio::sync::Semaphore> {
         &self.upload_memory_permits
     }

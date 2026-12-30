@@ -34,9 +34,7 @@ pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
             if updated || scrubbed {
                 core.emit_message_and_preview(&chat, &id);
             }
-            for (q_chat, q_id) in redacted_quotes {
-                core.emit_message(&q_chat, &q_id);
-            }
+            core.emit_messages(redacted_quotes);
         }
         PendingAction::React { chat, id, reaction } => {
             let (chat, updated) = {
@@ -600,9 +598,7 @@ pub async fn delete_remote(
             if updated || scrubbed {
                 core.emit_message_and_preview(&fresh_chat, &id);
             }
-            for (q_chat, q_id) in redacted_quotes {
-                core.emit_message(&q_chat, &q_id);
-            }
+            core.emit_messages(redacted_quotes);
             return;
         }
         let Some(client) = client else {

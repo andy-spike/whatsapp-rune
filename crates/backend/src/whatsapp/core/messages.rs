@@ -167,7 +167,7 @@ impl Core {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn take_pending_action(&self, stanza_id: &str) -> Option<PendingAction> {
         let mut eph = lock(&self.ephemeral);
         let action = eph.pending_actions.remove(stanza_id)?;
@@ -187,6 +187,26 @@ impl Core {
             actions.push(action);
         }
         actions
+    }
+
+    pub fn emit_messages(&self, pairs: impl IntoIterator<Item = (ChatId, MessageId)>) {
+        self.emit_messages_except(pairs, None);
+    }
+
+    pub fn emit_messages_except(
+        &self,
+        pairs: impl IntoIterator<Item = (ChatId, MessageId)>,
+        skip_chat: Option<&ChatId>,
+    ) {
+        let mut seen = HashSet::new();
+        for (q_chat, q_id) in pairs {
+            if skip_chat.is_some_and(|skip| skip == &q_chat) {
+                continue;
+            }
+            if seen.insert((q_chat.clone(), q_id.clone())) {
+                self.emit_message(&q_chat, &q_id);
+            }
+        }
     }
 
     pub fn insert_message_with_chat(

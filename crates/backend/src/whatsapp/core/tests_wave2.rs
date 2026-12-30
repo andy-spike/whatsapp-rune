@@ -158,7 +158,7 @@ fn wipe_resets_account_scoped_settings_and_removes_temp_cache_dirs() {
     let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
     let (app, worker) = bridge::channel(None);
     let core = Core::new(store.clone(), worker.sink(), cache.clone());
-    core.observe_server_timestamp(super::now() - 86_400);
+    core.observe_authoritative_server_timestamp(super::now() - 86_400);
     core.set_settings(AppSettings {
         app_lock_hash: Some("hash".into()),
         app_lock_timeout: AppLockTimeout::OneHour,

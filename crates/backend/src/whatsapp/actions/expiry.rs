@@ -47,7 +47,6 @@ pub fn expire_messages(core: &Core) -> usize {
         }
         let mut expired_by_chat: HashMap<ChatId, HashSet<MessageId>> = HashMap::new();
         let mut redacted_quotes: Vec<(ChatId, MessageId)> = Vec::new();
-        let mut redacted_seen: HashSet<(ChatId, MessageId)> = HashSet::new();
         let mut deleted_any = false;
         for expired in batch {
             let message = expired.message;
@@ -66,11 +65,7 @@ pub fn expire_messages(core: &Core) -> usize {
                     .entry(message.chat_id.clone())
                     .or_default()
                     .insert(message.id.clone());
-                for pair in quotes {
-                    if redacted_seen.insert(pair.clone()) {
-                        redacted_quotes.push(pair);
-                    }
-                }
+                redacted_quotes.extend(quotes);
                 core.emit(BackendEvent::MessageRemoved {
                     chat: message.chat_id,
                     message_id: message.id,
@@ -112,15 +107,15 @@ pub fn expire_messages(core: &Core) -> usize {
                 true
             });
         }
-        for (quote_chat, quote_id) in redacted_quotes {
-            if expired_by_chat
-                .get(&quote_chat)
-                .is_some_and(|ids| ids.contains(&quote_id))
-            {
-                continue;
-            }
-            core.emit_message(&quote_chat, &quote_id);
-        }
+        core.emit_messages(
+            redacted_quotes
+                .into_iter()
+                .filter(|(quote_chat, quote_id)| {
+                    !expired_by_chat
+                        .get(quote_chat)
+                        .is_some_and(|ids| ids.contains(quote_id))
+                }),
+        );
         retry_pending_file_deletes(core);
         if !deleted_any {
             break;
@@ -363,7 +358,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wr-expiry-ahead-{}", std::process::id()));
         let core = Core::new(store.clone(), worker.sink(), dir);
         let server_now = now().saturating_sub(2 * 86_400);
-        core.observe_server_timestamp(server_now);
+        core.observe_authoritative_server_timestamp(server_now);
         assert!(core.clock_ahead());
 
         let chat = ChatId::new("15550002222@s.whatsapp.net");

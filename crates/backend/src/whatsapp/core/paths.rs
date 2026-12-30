@@ -192,11 +192,6 @@ pub fn jid_of(chat: &str) -> Result<Jid, String> {
 }
 
 impl Core {
-    #[allow(dead_code)]
-    pub fn ensure_media_dir(&self) -> std::io::Result<()> {
-        create_private_dir(&self.media_dir)
-    }
-
     pub fn media_path(&self, chat: &ChatId, id: &MessageId, extension: &str) -> PathBuf {
         let stem = cache_hash("media", chat.as_str(), id.as_str());
         let extension: String = extension

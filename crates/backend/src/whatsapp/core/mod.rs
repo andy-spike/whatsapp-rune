@@ -757,7 +757,7 @@ mod quick_replies;
 use self::clock::ServerClockState;
 pub use self::assets::MEDIA_CACHE_MAX_BYTES;
 #[allow(unused_imports)]
-pub use self::fence::{BlockingDbGuard, HistoryImportGuard, OfflineClaimGuard};
+pub use self::fence::{BlockingDbGuard, OfflineClaimGuard};
 use self::fence::UPLOAD_MEMORY_LIMIT_MIB;
 pub use self::interactive_guard::*;
 pub use self::linking::*;

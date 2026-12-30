@@ -91,22 +91,6 @@ pub(super) fn filter_history_entries_by_cutoff<'a>(
     Some((history_cutoff, filtered))
 }
 
-fn emit_redacted_quotes(
-    core: &Core,
-    redacted_quotes: Vec<(ChatId, MessageId)>,
-    deleted_chat: Option<&ChatId>,
-) {
-    let mut seen = HashSet::new();
-    for (q_chat, q_id) in redacted_quotes {
-        if deleted_chat.is_some_and(|deleted| deleted == &q_chat) {
-            continue;
-        }
-        if seen.insert((q_chat.clone(), q_id.clone())) {
-            core.emit_message(&q_chat, &q_id);
-        }
-    }
-}
-
 pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starred: bool) {
     let guard = super::core::lock(&core.writes);
     let chat = core.resolve_merged(chat);
@@ -129,7 +113,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     record_history_cutoff(core, chat, cutoff_at, keep_row);
     let Some(remaining_page) = core.checked(core.store.list_messages(chat, None, 51)) else {
         drop(guard);
-        emit_redacted_quotes(core, redacted_quotes, None);
+        core.emit_messages(redacted_quotes);
         return;
     };
     if !keep_row && remaining_page.is_empty() {
@@ -137,7 +121,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
             core.checked(core.store.delete_chat_collecting_quotes(chat))
         else {
             drop(guard);
-            emit_redacted_quotes(core, redacted_quotes, None);
+            core.emit_messages(redacted_quotes);
             return;
         };
         redacted_quotes.extend(more_redacted);
@@ -150,7 +134,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
             });
             core.emit(BackendEvent::ChatRemoved(chat.clone()));
         }
-        emit_redacted_quotes(core, redacted_quotes, deleted.then_some(chat));
+        core.emit_messages_except(redacted_quotes, deleted.then_some(chat));
         actions::retry_pending_file_deletes(core);
         return;
     }
@@ -180,7 +164,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     if saved {
         core.emit_chat(summary);
     }
-    emit_redacted_quotes(core, redacted_quotes, None);
+    core.emit_messages(redacted_quotes);
     actions::retry_pending_file_deletes(core);
     let mut messages = remaining_page;
     let has_more = messages.len() > 50;

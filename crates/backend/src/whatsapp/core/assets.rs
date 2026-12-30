@@ -128,19 +128,6 @@ impl Core {
             .unwrap_or_default()
     }
 
-    #[allow(dead_code)]
-    pub fn remove_chat_comments(&self, chat: &ChatId) {
-        let deleted = self
-            .checked(self.store.delete_community_comments_for_chat(chat))
-            .unwrap_or(0);
-        if deleted > 0 {
-            self.emit(BackendEvent::CommentCountsUpdated {
-                chat: chat.clone(),
-                counts: Vec::new(),
-            });
-        }
-    }
-
     #[cfg(test)]
     pub fn storage_failures(&self) -> u64 {
         self.storage_failures
@@ -211,7 +198,6 @@ impl Core {
         pending.insert(call_id, incoming);
     }
 
-    #[allow(dead_code)]
     pub fn get_incoming_call(&self, call_id: &str) -> Option<IncomingCall> {
         lock(&self.incoming_calls).get(call_id).cloned()
     }

@@ -113,11 +113,9 @@ fn assert_scheduled_key_isolation(store: &dyn ChatStore) {
 }
 
 #[test]
-fn scheduled_keys_are_isolated_per_chat_in_sqlite_and_memstore() {
+fn scheduled_keys_are_isolated_per_chat_in_sqlite() {
     let sqlite = store();
     assert_scheduled_key_isolation(&sqlite);
-    let mem = crate::whatsapp::test_support::MemStore::from_default();
-    assert_scheduled_key_isolation(&mem);
 }
 
 #[test]

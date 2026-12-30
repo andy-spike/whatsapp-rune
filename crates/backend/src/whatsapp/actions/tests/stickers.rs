@@ -22,7 +22,7 @@ fn sticker_test_core() -> (
 ) {
     let dir = crate::media::test_dir::TestDir::new();
     let cache = dir.path().join("media");
-    let store = Arc::new(MemStore::default());
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
     let (app, worker) = bridge::channel(None);
     let core = Arc::new(Core::new(store, worker.sink(), cache.clone()));
     (core, app, dir, cache)

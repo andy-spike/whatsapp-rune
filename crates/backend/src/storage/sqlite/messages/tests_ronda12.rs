@@ -489,12 +489,6 @@ fn update_community_comment_text_updates_and_returns_parent() {
         store.get_community_comment(&cid, &m("cm1")).unwrap().unwrap().text,
         "edited"
     );
-
-    let mem = crate::whatsapp::test_support::MemStore::from_default();
-    assert!(mem.upsert_community_comment(&item).unwrap());
-    assert_eq!(mem.update_community_comment_text(&cid, &m("cm1"), "original").unwrap(), None);
-    assert_eq!(mem.update_community_comment_text(&cid, &m("cm1"), "edited").unwrap(), Some(m("p1")));
-    assert_eq!(mem.get_community_comment(&cid, &m("cm1")).unwrap().unwrap().text, "edited");
 }
 
 #[test]

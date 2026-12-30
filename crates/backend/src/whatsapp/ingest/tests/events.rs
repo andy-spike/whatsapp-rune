@@ -202,7 +202,7 @@ fn poll_votes_decrypt_and_last_vote_wins_and_pending_votes_apply() {
         poll_update("POLL2", &secret, ANA, BOB, &["Yes"]),
     );
     assert!(rig.stored(GROUP, "POLL2").is_none());
-    assert_eq!(rig.store.data().pending_mutations.len(), 1);
+    assert_eq!(rig.store.pending_mutation_count(), 1);
     rig.receive(from("POLL2", GROUP, ANA), poll_message(&secret));
     let stored = rig.stored(GROUP, "POLL2").unwrap();
     let MessageKind::Poll { votes, .. } = &stored.kind else {
@@ -210,7 +210,7 @@ fn poll_votes_decrypt_and_last_vote_wins_and_pending_votes_apply() {
     };
     assert_eq!(votes.len(), 1);
     assert_eq!(votes[0].voter_id, UserId::new(BOB));
-    assert!(rig.store.data().pending_mutations.is_empty());
+    assert_eq!(rig.store.pending_mutation_count(), 0);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn event_responses_decrypt_and_last_response_wins_and_pending_applies() {
     };
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0].status, EventRsvpStatus::NotGoing);
-    assert!(rig.store.data().pending_mutations.is_empty());
+    assert_eq!(rig.store.pending_mutation_count(), 0);
 }
 
 fn sqlite_core() -> (Arc<SqliteChatStore>, Arc<Core>, AppBridge) {

@@ -139,7 +139,10 @@ fn expired_message_is_not_notified_and_exemption_rules_match_kept_and_system() {
     );
     let events = rig.events();
     assert!(!events.iter().any(|event| matches!(event, BackendEvent::Notify(_))));
+    assert!(rig.stored(ANA, "OLD1").is_none());
+    rig.store.set_test_now(ts + 50);
     let stored = rig.stored(ANA, "OLD1").unwrap();
+    rig.store.set_test_now(0);
     assert_eq!(stored.ephemeral_expiration, 100);
     assert!(crate::whatsapp::expiry::is_expired_at(&stored, now()));
     let mut kept = stored.clone();

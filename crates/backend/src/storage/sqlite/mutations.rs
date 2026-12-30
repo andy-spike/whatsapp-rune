@@ -182,6 +182,18 @@ pub(super) fn list_pending_mutation_targets_for_existing_messages(
 }
 
 #[cfg(test)]
+impl SqliteChatStore {
+    pub(crate) fn pending_mutation_count(&self) -> usize {
+        self.read_conn()
+            .query_row("SELECT COUNT(*) FROM pending_mutations", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::sqlite::test_support::*;

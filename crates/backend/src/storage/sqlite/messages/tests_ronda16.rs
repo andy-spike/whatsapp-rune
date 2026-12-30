@@ -11,7 +11,6 @@ use crate::storage::sqlite::migrations::steps_v52::migrate_v51_to_v52;
 use crate::storage::sqlite::test_support::*;
 use crate::storage::sqlite::{SqliteChatStore, backup};
 use crate::storage::{ChatStore, DatabaseBackupKind, IncomingScheduledEnvelope};
-use crate::whatsapp::test_support::MemStore;
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -185,21 +184,6 @@ fn v51_to_v52_migrates_idempotently_and_round_trips_scheduled_ephemeral_expirati
             .ephemeral_expiration,
         604_800
     );
-
-    let mem = MemStore::from_default();
-    mem.save_scheduled_message(&sched).unwrap();
-    mem.save_incoming_scheduled_envelope(&env).unwrap();
-    assert_eq!(mem.get_scheduled_message(&m("eph-s")).unwrap(), Some(sched));
-    let mut updated_env = env;
-    updated_env.ephemeral_expiration = 7_776_000;
-    mem.save_incoming_scheduled_envelope(&updated_env).unwrap();
-    assert_eq!(
-        mem.get_incoming_scheduled_envelope_for_chat(&lid, "erk-eph")
-            .unwrap()
-            .unwrap()
-            .ephemeral_expiration,
-        7_776_000
-    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -336,9 +320,6 @@ fn h1_local_deletions_redact_quotes_drafts_raw_proto_and_backup_is_clean() {
         assert!(!raw_lossy.contains(secret), "backup leaked {secret}");
     }
     assert!(raw_lossy.contains("safe-quote"));
-
-    let mem = MemStore::from_default();
-    assert_h1_local_deletes_on(&mem);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -366,11 +347,9 @@ fn assert_h2_strip_raw_quote_on(store: &dyn ChatStore) {
 }
 
 #[test]
-fn h2_strip_raw_message_quote_works_on_sqlite_and_memstore() {
+fn h2_strip_raw_message_quote_works_on_sqlite() {
     let sqlite = store();
     assert_h2_strip_raw_quote_on(&sqlite);
-    let mem = MemStore::from_default();
-    assert_h2_strip_raw_quote_on(&mem);
 }
 
 fn assert_h4_merge_on(store: &dyn ChatStore, now: i64) {
@@ -436,13 +415,6 @@ fn h4_merge_skips_expired_tombstones_expired_rows_and_clears_stale_preview() {
     assert!(!moved);
     assert!(merged.last_message_preview.is_empty());
     assert_eq!(merged.last_message_ts, 0);
-
-    let mem = MemStore::from_default();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    assert_h4_merge_on(&mem, now);
 }
 
 fn assert_m1_comment_tombstones_on(store: &dyn ChatStore, now: i64) {
@@ -487,13 +459,6 @@ fn m1_expired_community_comments_write_tombstones_and_reject_reupsert() {
     let sqlite = store();
     sqlite.set_test_now(5_000);
     assert_m1_comment_tombstones_on(&sqlite, 5_000);
-
-    let mem = MemStore::from_default();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    assert_m1_comment_tombstones_on(&mem, now);
 }
 
 #[test]

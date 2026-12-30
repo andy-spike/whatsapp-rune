@@ -212,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn remote_history_exhausted_reflects_failure_vs_empty_sync() {
-        let store = Arc::new(MemStore::default());
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
         let (app, bridge_worker) = bridge::channel(None);
         let cache_dir = std::env::temp_dir().join(format!("wr-h8-{}", std::process::id()));
         let core = Arc::new(Core::new(store, bridge_worker.sink(), cache_dir));

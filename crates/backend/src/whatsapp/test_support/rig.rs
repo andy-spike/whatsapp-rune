@@ -1,4 +1,5 @@
 #![allow(unused_imports)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use whatsapp_rust::prelude::{MessageBuilderExt, MessageExt, wa};
@@ -8,11 +9,9 @@ use whatsapp_rust::waproto::protobuf::MessageField;
 
 use crate::bridge::{self, AppBridge, BackendEvent};
 use crate::domain::*;
-use crate::storage::ChatStore;
+use crate::storage::{ChatStore, SqliteChatStore};
 use crate::whatsapp::core::Core;
 use crate::whatsapp::{ingest, jid};
-
-use super::store_data::MemStore;
 
 pub(crate) const ANA: &str = "15550001111@s.whatsapp.net";
 
@@ -22,13 +21,20 @@ pub(crate) const GROUP: &str = "1203630000@g.us";
 
 pub(crate) struct Rig {
     pub(crate) core: Arc<Core>,
-    pub(crate) store: Arc<MemStore>,
+    pub(crate) store: Arc<SqliteChatStore>,
     pub(crate) app: AppBridge,
+    media_dir: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.media_dir);
+    }
 }
 
 impl Rig {
     pub(crate) fn new() -> Self {
-        let store = Arc::new(MemStore::default());
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
         let (app, worker) = bridge::channel(None);
         static NEXT_DIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -37,9 +43,14 @@ impl Rig {
             NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::create_dir_all(&dir);
-        let core = Arc::new(Core::new(store.clone(), worker.sink(), dir));
+        let core = Arc::new(Core::new(store.clone(), worker.sink(), dir.clone()));
         core.set_own(jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
-        Self { core, store, app }
+        Self {
+            core,
+            store,
+            app,
+            media_dir: dir,
+        }
     }
 
     pub(crate) fn events(&self) -> Vec<BackendEvent> {

@@ -7,7 +7,7 @@ use super::super::backup;
 use super::super::test_support::*;
 use super::steps_v47::migrate_v46_to_v47;
 use crate::domain::*;
-use crate::storage::{AccountOwner, IncomingScheduledEnvelope};
+use crate::storage::AccountOwner;
 
 #[test]
 fn migrate_v46_to_v47_creates_tombstones_table_idempotently_and_matches_fresh_schema() {
@@ -303,57 +303,4 @@ fn backup_scrub_cleans_orphaned_community_comments_and_refreshes_pre_v38_preview
         assert_eq!(remaining, 1);
     }
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn memstore_mirrors_tombstones_scheduled_guard_and_deleted_update_body_at() {
-    let mem = crate::whatsapp::test_support::MemStore::from_default();
-    let lid = ChatId::new("100@lid");
-    let pn = ChatId::new("1555@s.whatsapp.net");
-    mem.upsert_chat(&chat(&lid.0, 10)).unwrap();
-    mem.upsert_chat(&chat(&pn.0, 10)).unwrap();
-    let mut item = text("m1", 10, "hi");
-    item.chat_id = lid.clone();
-    mem.upsert_message(&item).unwrap();
-    assert!(mem.delete_message(&lid, &m("m1")).unwrap());
-    assert!(mem.is_message_deleted_tombstone(&lid, &m("m1")).unwrap());
-    let _ = mem.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
-    assert!(mem.list_deleted_tombstones(&lid).unwrap().is_empty());
-    assert_eq!(
-        mem.list_deleted_tombstones(&pn).unwrap(),
-        HashSet::from([m("m1")])
-    );
-    assert!(mem.delete_chat(&pn).unwrap());
-    assert!(mem.list_deleted_tombstones(&pn).unwrap().is_empty());
-
-    let mut del_msg = text("d1", 10, "gone");
-    del_msg.chat_id = pn.clone();
-    del_msg.deleted = true;
-    mem.upsert_message(&del_msg).unwrap();
-    assert!(!mem.update_body_at(&pn, &m("d1"), "edited", 50).unwrap());
-
-    let ana = IncomingScheduledEnvelope {
-        reveal_key_id: "rk".into(),
-        chat_id: pn.clone(),
-        message_id: m("s1"),
-        sender_id: UserId::new("ana"),
-        sender_name: "Ana".into(),
-        wire_sender: None,
-        outgoing: false,
-        timestamp: 10,
-        scheduled_at: 20,
-        raw_proto: vec![1],
-        created_at: 11,
-        ephemeral_expiration: 0,
-    };
-    mem.save_incoming_scheduled_envelope(&ana).unwrap();
-    let bob = IncomingScheduledEnvelope {
-        sender_id: UserId::new("bob"),
-        raw_proto: vec![2],
-        ..ana.clone()
-    };
-    mem.save_incoming_scheduled_envelope(&bob).unwrap();
-    assert_eq!(mem.get_incoming_scheduled_envelope("rk").unwrap(), Some(ana));
-    mem.clear_account_data().unwrap();
-    assert!(mem.list_deleted_tombstones(&pn).unwrap().is_empty());
 }

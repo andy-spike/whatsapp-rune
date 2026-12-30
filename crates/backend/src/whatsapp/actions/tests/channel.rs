@@ -423,6 +423,6 @@ fn newsletter_messages_never_enter_regular_chats() {
         },
         wa::Message::text("Channel update"),
     );
-    assert!(rig.store.data().chats.is_empty());
+    assert!(rig.store.list_chats(ChatFilter::All).unwrap().is_empty());
     assert!(rig.events().is_empty());
 }

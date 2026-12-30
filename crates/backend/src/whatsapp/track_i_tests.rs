@@ -261,10 +261,9 @@ fn unreadable_settings_are_an_error_not_disabled_lock_and_reload_recovers() {
 #[tokio::test]
 async fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
     use crate::bridge;
-    use crate::storage::ChatStore;
-    use crate::whatsapp::test_support::MemStore;
+    use crate::storage::{ChatStore, SqliteChatStore};
     use crate::whatsapp::{WorkerConfig, run_worker};
-    let store = std::sync::Arc::new(MemStore::default());
+    let store = std::sync::Arc::new(SqliteChatStore::open_in_memory().unwrap());
     let settings = AppSettings {
         app_lock_hash: Some("$argon2id$fixture".to_owned()),
         ..AppSettings::default()

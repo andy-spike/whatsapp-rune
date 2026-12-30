@@ -19,7 +19,7 @@ pub(super) fn device_props_advertise_full_sync_and_on_demand_history() {
 
 #[tokio::test]
 async fn worker_hydrates_offline_then_shuts_down() {
-    let store = Arc::new(MemStore::default());
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
     let (app, worker) = bridge::channel(None);
     let config = WorkerConfig {
         session_db_path: PathBuf::from("/nonexistent/never-opened.db"),

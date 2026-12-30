@@ -8,7 +8,6 @@ use crate::domain::*;
 use crate::storage::sqlite::{SqliteChatStore, backup};
 use crate::storage::sqlite::test_support::*;
 use crate::storage::{ChatStore, DatabaseBackupKind};
-use crate::whatsapp::test_support::MemStore;
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -168,7 +167,7 @@ fn assert_expired_quotes_hidden_on(store: &dyn ChatStore, set_now: impl Fn(i64))
 }
 
 #[test]
-fn expired_quotes_hidden_non_destructively_in_sqlite_and_memstore() {
+fn expired_quotes_hidden_non_destructively_in_sqlite() {
     let sqlite = store();
     assert_expired_quotes_hidden_on(&sqlite, |now| sqlite.set_test_now(now));
     let raw_msg_reply: Option<String> = sqlite
@@ -207,13 +206,6 @@ fn expired_quotes_hidden_non_destructively_in_sqlite_and_memstore() {
         })
         .unwrap();
     assert!(exported.iter().find(|x| x.id == m("q-same")).unwrap().reply_to.is_none());
-
-    let mem = MemStore::from_default();
-    let real_now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    assert_expired_quotes_hidden_on(&mem, |target| mem.set_clock_offset_secs(target - real_now));
 }
 
 fn assert_merge_rewrites_remote_quotes(store: &dyn ChatStore) {
@@ -290,12 +282,9 @@ fn assert_merge_rewrites_remote_quotes(store: &dyn ChatStore) {
 }
 
 #[test]
-fn merge_rewrites_remote_quotes_in_sqlite_and_memstore() {
+fn merge_rewrites_remote_quotes_in_sqlite() {
     let sqlite = store();
     assert_merge_rewrites_remote_quotes(&sqlite);
-
-    let mem = MemStore::from_default();
-    assert_merge_rewrites_remote_quotes(&mem);
 }
 
 #[test]
@@ -439,7 +428,7 @@ fn assert_extras_on(store: &dyn ChatStore) {
 }
 
 #[test]
-fn chat_store_extras_work_on_sqlite_and_memstore() {
+fn chat_store_extras_work_on_sqlite() {
     let sqlite = store();
     assert_extras_on(&sqlite);
     let cid = ChatId::new("extras@s.whatsapp.net");
@@ -453,9 +442,6 @@ fn chat_store_extras_work_on_sqlite_and_memstore() {
         vec![m("m1")]
     );
     assert!(sqlite.search_messages("edited", Some(&cid), 10).unwrap().is_empty());
-
-    let mem = MemStore::from_default();
-    assert_extras_on(&mem);
 }
 
 #[test]

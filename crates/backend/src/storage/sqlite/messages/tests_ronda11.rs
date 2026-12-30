@@ -595,7 +595,7 @@ fn neon_h2_migration_backup_clears_all_transient_tables() {
 }
 
 #[test]
-fn opus_m1_community_comment_get_delete_tombstone_and_memstore_parity() {
+fn opus_m1_community_comment_get_delete_tombstone() {
     let store = store();
     let cid = ChatId::new("comm@g.us");
     let c1 = comment("comm@g.us", "p1", "cm1", 100, "hello");
@@ -612,12 +612,6 @@ fn opus_m1_community_comment_get_delete_tombstone_and_memstore_parity() {
     assert!(store.is_message_deleted_tombstone(&cid, &m("early")).unwrap());
     let late = comment("comm@g.us", "p1", "early", 205, "late");
     assert!(!store.upsert_community_comment(&late).unwrap());
-
-    let mem = crate::whatsapp::test_support::MemStore::from_default();
-    assert!(mem.upsert_community_comment(&c1).unwrap());
-    assert_eq!(mem.get_community_comment(&cid, &m("cm1")).unwrap(), Some(c1.clone()));
-    assert_eq!(mem.delete_community_comment(&cid, &m("cm1"), 200).unwrap(), Some(m("p1")));
-    assert!(!mem.upsert_community_comment(&c1).unwrap());
 }
 
 #[test]
@@ -650,19 +644,6 @@ fn opus_l1_list_statuses_unpruned_filters_without_deleting() {
     assert_eq!(listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["new"]);
     assert!(store.get_status(&m("old")).unwrap().is_some());
     assert_eq!(store.test_count("status_items"), 2);
-
-    let mem = crate::whatsapp::test_support::MemStore::from_default();
-    mem.upsert_status(&expired, None).unwrap();
-    mem.upsert_status(&fresh, None).unwrap();
-    assert_eq!(
-        mem.list_statuses_unpruned(300)
-            .unwrap()
-            .iter()
-            .map(|s| s.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["new"]
-    );
-    assert_eq!(mem.list_statuses_unpruned(0).unwrap().len(), 2);
 }
 
 #[test]

@@ -16,7 +16,7 @@ fn out_of_order_peer_receipts_replay_after_outgoing_message_arrives() {
             &receipt_event(ANA, ANA, None, false, kind, &["OUT1"], ts),
         );
     }
-    assert_eq!(rig.store.data().pending_mutations.len(), 3);
+    assert_eq!(rig.store.pending_mutation_count(), 3);
     rig.receive_at(
         Incoming {
             id: "OUT1",
@@ -43,7 +43,7 @@ fn out_of_order_peer_receipts_replay_after_outgoing_message_arrives() {
     assert_eq!(entries[0].delivered_at, Some(1_000));
     assert_eq!(entries[0].read_at, Some(1_100));
     assert_eq!(entries[0].played_at, Some(1_200));
-    assert!(rig.store.data().pending_mutations.is_empty());
+    assert_eq!(rig.store.pending_mutation_count(), 0);
     assert!(
         rig.store
             .take_pending_mutations(&chat, &MessageId::new("OUT1"))
@@ -92,7 +92,7 @@ fn receipt_under_merged_lid_chat_resolves_to_canonical_phone_chat() {
         .unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].delivered_at, Some(1_000));
-    assert!(rig.store.data().pending_mutations.is_empty());
+    assert_eq!(rig.store.pending_mutation_count(), 0);
 }
 
 #[test]
@@ -130,11 +130,11 @@ fn read_self_before_offline_message_marks_it_read_and_keeps_newer_unread() {
         &rig.core,
         &receipt_event(ANA, ANA, None, true, ReceiptType::ReadSelf, &["OFF1"], 200),
     );
-    assert_eq!(rig.store.data().pending_mutations.len(), 1);
+    assert_eq!(rig.store.pending_mutation_count(), 1);
     rig.receive_at(dm("OFF1"), 150, wa::Message::text("old offline"));
     assert_eq!(rig.stored(ANA, "OFF1").unwrap().receipt, ReceiptState::Read);
     assert_eq!(rig.chat(ANA).unread_count, 0);
-    assert!(rig.store.data().pending_mutations.is_empty());
+    assert_eq!(rig.store.pending_mutation_count(), 0);
 
     rig.receive_at(dm("NEW1"), 250, wa::Message::text("genuinely new"));
     assert_ne!(rig.stored(ANA, "NEW1").unwrap().receipt, ReceiptState::Read);

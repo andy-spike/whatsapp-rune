@@ -11,7 +11,6 @@ use crate::storage::sqlite::SqliteChatStore;
 use crate::storage::sqlite::migrations::steps_v51::migrate_v50_to_v51;
 use crate::storage::sqlite::test_support::*;
 use crate::storage::{ChatStore, ChatStoreExtras};
-use crate::whatsapp::test_support::MemStore;
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -231,20 +230,17 @@ fn expired_message_tombstones_lifecycle_merge_delete_wipe_and_backup() {
 }
 
 #[test]
-fn has_deleted_message_tombstone_sqlite_and_memstore() {
-    let sqlite = store();
-    let mem = MemStore::from_default();
-    for s in [&sqlite as &dyn ChatStore, &mem as &dyn ChatStore] {
-        let cid = ChatId::new("c1@s.whatsapp.net");
-        s.upsert_chat(&chat(&cid.0, 10)).unwrap();
-        let mut msg = text("d1", 10, "delete me");
-        msg.chat_id = cid.clone();
-        s.upsert_message(&msg).unwrap();
-        assert!(!s.has_deleted_message_tombstone(&cid, &m("d1")).unwrap());
-        assert!(s.delete_message(&cid, &m("d1")).unwrap());
-        assert!(s.has_deleted_message_tombstone(&cid, &m("d1")).unwrap());
-        assert!(!s.has_deleted_message_tombstone(&cid, &m("missing")).unwrap());
-    }
+fn has_deleted_message_tombstone_sqlite() {
+    let s = store();
+    let cid = ChatId::new("c1@s.whatsapp.net");
+    s.upsert_chat(&chat(&cid.0, 10)).unwrap();
+    let mut msg = text("d1", 10, "delete me");
+    msg.chat_id = cid.clone();
+    s.upsert_message(&msg).unwrap();
+    assert!(!s.has_deleted_message_tombstone(&cid, &m("d1")).unwrap());
+    assert!(s.delete_message(&cid, &m("d1")).unwrap());
+    assert!(s.has_deleted_message_tombstone(&cid, &m("d1")).unwrap());
+    assert!(!s.has_deleted_message_tombstone(&cid, &m("missing")).unwrap());
 }
 
 #[test]
@@ -307,53 +303,50 @@ fn expiring_community_comments_filter_next_expiry_delete_and_backup_scrub() {
 }
 
 #[test]
-fn view_once_open_and_scrub_collect_quoting_pairs_sqlite_and_memstore() {
-    let sqlite = store();
-    let mem = MemStore::from_default();
-    for s in [&sqlite as &dyn ChatStore, &mem as &dyn ChatStore] {
-        let c1 = ChatId::new("c1@s.whatsapp.net");
-        let c2 = ChatId::new("c2@s.whatsapp.net");
-        s.upsert_chat(&chat(&c1.0, 10)).unwrap();
-        s.upsert_chat(&chat(&c2.0, 10)).unwrap();
+fn view_once_open_and_scrub_collect_quoting_pairs_sqlite() {
+    let s = store();
+    let c1 = ChatId::new("c1@s.whatsapp.net");
+    let c2 = ChatId::new("c2@s.whatsapp.net");
+    s.upsert_chat(&chat(&c1.0, 10)).unwrap();
+    s.upsert_chat(&chat(&c2.0, 10)).unwrap();
 
-        let mut vo_open = image("vo-open", "secret 1");
-        vo_open.chat_id = c1.clone();
-        vo_open.view_once = true;
-        let mut vo_scrub = image("vo-scrub", "secret 2");
-        vo_scrub.chat_id = c1.clone();
-        vo_scrub.view_once = true;
+    let mut vo_open = image("vo-open", "secret 1");
+    vo_open.chat_id = c1.clone();
+    vo_open.view_once = true;
+    let mut vo_scrub = image("vo-scrub", "secret 2");
+    vo_scrub.chat_id = c1.clone();
+    vo_scrub.view_once = true;
 
-        let mut q_open_same = text("q-open-same", 10, "r1");
-        q_open_same.chat_id = c1.clone();
-        q_open_same.reply_to = Some(quote("vo-open", "secret 1", None, Some("/t/1.jpg"), false));
-        let mut q_open_cross = text("q-open-cross", 11, "r2");
-        q_open_cross.chat_id = c2.clone();
-        q_open_cross.reply_to = Some(quote("vo-open", "secret 1", Some(&c1.0), Some("/t/2.jpg"), false));
-        let mut q_scrub_same = text("q-scrub-same", 12, "r3");
-        q_scrub_same.chat_id = c1.clone();
-        q_scrub_same.reply_to = Some(quote("vo-scrub", "secret 2", None, Some("/t/3.jpg"), true));
+    let mut q_open_same = text("q-open-same", 10, "r1");
+    q_open_same.chat_id = c1.clone();
+    q_open_same.reply_to = Some(quote("vo-open", "secret 1", None, Some("/t/1.jpg"), false));
+    let mut q_open_cross = text("q-open-cross", 11, "r2");
+    q_open_cross.chat_id = c2.clone();
+    q_open_cross.reply_to = Some(quote("vo-open", "secret 1", Some(&c1.0), Some("/t/2.jpg"), false));
+    let mut q_scrub_same = text("q-scrub-same", 12, "r3");
+    q_scrub_same.chat_id = c1.clone();
+    q_scrub_same.reply_to = Some(quote("vo-scrub", "secret 2", None, Some("/t/3.jpg"), true));
 
-        s.upsert_messages(&[vo_open, vo_scrub, q_open_same, q_open_cross, q_scrub_same]).unwrap();
+    s.upsert_messages(&[vo_open, vo_scrub, q_open_same, q_open_cross, q_scrub_same]).unwrap();
 
-        let (opened, mut open_quotes) = s.mark_view_once_opened_collecting_quotes(&c1, &m("vo-open")).unwrap();
-        assert!(opened);
-        open_quotes.sort();
-        let mut expected_open = vec![(c1.clone(), m("q-open-same")), (c2.clone(), m("q-open-cross"))];
-        expected_open.sort();
-        assert_eq!(open_quotes, expected_open);
+    let (opened, mut open_quotes) = s.mark_view_once_opened_collecting_quotes(&c1, &m("vo-open")).unwrap();
+    assert!(opened);
+    open_quotes.sort();
+    let mut expected_open = vec![(c1.clone(), m("q-open-same")), (c2.clone(), m("q-open-cross"))];
+    expected_open.sort();
+    assert_eq!(open_quotes, expected_open);
 
-        let (scrubbed, scrub_quotes) = s.scrub_view_once_media_collecting_quotes(&c1, &m("vo-scrub")).unwrap();
-        assert!(scrubbed);
-        assert_eq!(scrub_quotes, vec![(c1.clone(), m("q-scrub-same"))]);
+    let (scrubbed, scrub_quotes) = s.scrub_view_once_media_collecting_quotes(&c1, &m("vo-scrub")).unwrap();
+    assert!(scrubbed);
+    assert_eq!(scrub_quotes, vec![(c1.clone(), m("q-scrub-same"))]);
 
-        let same_reply = s.get_message(&c1, &m("q-open-same")).unwrap().unwrap().reply_to.unwrap();
-        assert_eq!(same_reply.preview, "Photo");
-        assert!(same_reply.thumbnail_path.is_none());
-        let scrub_reply = s.get_message(&c1, &m("q-scrub-same")).unwrap().unwrap().reply_to.unwrap();
-        assert_eq!(scrub_reply.preview, "Photo");
-        assert!(scrub_reply.thumbnail_path.is_none());
-        assert!(scrub_reply.from_me);
-    }
+    let same_reply = s.get_message(&c1, &m("q-open-same")).unwrap().unwrap().reply_to.unwrap();
+    assert_eq!(same_reply.preview, "Photo");
+    assert!(same_reply.thumbnail_path.is_none());
+    let scrub_reply = s.get_message(&c1, &m("q-scrub-same")).unwrap().unwrap().reply_to.unwrap();
+    assert_eq!(scrub_reply.preview, "Photo");
+    assert!(scrub_reply.thumbnail_path.is_none());
+    assert!(scrub_reply.from_me);
 }
 
 #[test]
@@ -390,29 +383,6 @@ fn clear_quoted_message_strips_newsletter_admin_profile_message_v2() {
         .as_option()
         .unwrap();
     assert!(!ctx.quoted_message.is_set());
-}
-
-#[test]
-fn memstore_expiry_tombstones_and_expiring_comments_work() {
-    let mem = MemStore::from_default();
-    let cid = ChatId::new("g@g.us");
-    mem.upsert_chat(&chat(&cid.0, 10)).unwrap();
-    let now = mem.effective_now();
-    let eph = expiring_msg(&cid.0, "e1", now - 200, 100, 0);
-    mem.upsert_message(&eph).unwrap();
-    assert!(mem.is_message_expired(&cid, &m("e1"), now).unwrap());
-    assert!(mem.delete_expired_message(&cid, &m("e1"), &[], now).unwrap());
-    assert!(mem.is_message_expired(&cid, &m("e1"), now).unwrap());
-
-    let c_exp = expiring_comment(&cid.0, "p1", "c1", now - 100, 50, 0, "bye");
-    let c_future = expiring_comment(&cid.0, "p1", "c2", now, 600, 0, "later");
-    mem.upsert_community_comment(&c_exp).unwrap();
-    mem.upsert_community_comment(&c_future).unwrap();
-    assert_eq!(mem.next_expiration(now).unwrap(), Some(now + 600));
-    assert_eq!(mem.list_community_comments(&cid, &m("p1")).unwrap(), vec![c_future]);
-    assert_eq!(mem.delete_expired_community_comments(now).unwrap(), vec![(cid.clone(), m("p1"))]);
-    assert!(mem.delete_chat(&cid).unwrap());
-    assert!(!mem.is_message_expired(&cid, &m("e1"), now).unwrap());
 }
 
 #[test]

@@ -73,7 +73,7 @@ fn out_of_order_edit_revoke_and_reaction_apply_when_target_arrives() {
         },
         edit("LIVE1", "bob hacked"),
     );
-    assert_eq!(rig.store.data().pending_mutations.len(), 4);
+    assert_eq!(rig.store.pending_mutation_count(), 4);
     let _ = rig.events();
 
     rig.receive(dm("LIVE1"), wa::Message::text("original live"));
@@ -115,7 +115,7 @@ fn out_of_order_edit_revoke_and_reaction_apply_when_target_arrives() {
     rig.receive(dm("E-H1"), edit("H1", "edited history"));
     rig.receive(dm("X-H1"), reaction("H1", "🎉"));
     rig.receive(dm("R-H2"), revoke("H2"));
-    assert_eq!(rig.store.data().pending_mutations.len(), 3);
+    assert_eq!(rig.store.pending_mutation_count(), 3);
 
     let entry = |id: &str, ts: u64, message: wa::Message| {
         let mut key = wa::MessageKey::default();
@@ -199,7 +199,7 @@ fn pending_edit_waits_for_unavailable_placeholder_to_be_replaced() {
         rig.stored(ANA, "U-EDIT").unwrap().kind,
         MessageKind::Unavailable
     );
-    assert_eq!(rig.store.data().pending_mutations.len(), 1);
+    assert_eq!(rig.store.pending_mutation_count(), 1);
 
     rig.receive(dm("U-EDIT"), wa::Message::text("original secret"));
     let stored = rig.stored(ANA, "U-EDIT").unwrap();

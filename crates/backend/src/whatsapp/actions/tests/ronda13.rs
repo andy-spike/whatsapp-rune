@@ -5,7 +5,7 @@ use crate::domain::{
     ScheduledMessageItem, ScheduledState, UserId,
 };
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, OfflineActionKind, SqliteChatStore};
+use crate::storage::{OfflineActionKind, SqliteChatStore};
 use crate::whatsapp::actions::channel_admin::extract_video_thumbnail_bytes;
 use crate::whatsapp::actions::offline::{
     CancelScheduledOutcome, apply_scheduled_cancel_outcome, classify_scheduled_ack,

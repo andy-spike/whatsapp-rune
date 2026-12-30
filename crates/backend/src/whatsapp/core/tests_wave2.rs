@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::{AccountOwnerOutcome, Core};
 use crate::bridge::{self, BackendEvent};
 use crate::domain::{ChatId, ChatKind, MessageId, UserId};
-use crate::storage::{AccountOwner, ChatStore, SqliteChatStore};
+use crate::storage::{AccountOwner, SqliteChatStore};
 use crate::whatsapp::jid;
 use crate::whatsapp::test_support::*;
 

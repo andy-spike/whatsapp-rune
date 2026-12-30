@@ -8,7 +8,7 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use crate::domain::*;
 use crate::storage::sqlite::SqliteChatStore;
 use crate::storage::sqlite::test_support::*;
-use crate::storage::{ChatStore, StorageError};
+use crate::storage::StorageError;
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

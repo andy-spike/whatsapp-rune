@@ -5,104 +5,103 @@ use super::sql::{query_rows, read_json, to_json};
 use crate::domain::{ChatId, ContactInfo, GroupInfo, UserId};
 use crate::storage::Result;
 
-pub(super) fn upsert_contact(store: &SqliteChatStore, contact: &ContactInfo) -> Result<()> {
-    store.conn().execute(
-        "INSERT OR REPLACE INTO contacts (id, json) VALUES (?1, ?2)",
-        params![contact.id.0, to_json(contact)?],
-    )?;
-    Ok(())
-}
-
-pub(super) fn upsert_contacts_batch(
-    store: &SqliteChatStore,
-    contacts: &[ContactInfo],
-) -> Result<()> {
-    if contacts.is_empty() {
-        return Ok(());
-    }
-    store.with_tx(|tx| {
-        let mut stmt =
-            tx.prepare_cached("INSERT OR REPLACE INTO contacts (id, json) VALUES (?1, ?2)")?;
-        for contact in contacts {
-            stmt.execute(params![contact.id.0, to_json(contact)?])?;
-        }
-        Ok(())
-    })
-}
-
-pub(super) fn get_contact(store: &SqliteChatStore, id: &UserId) -> Result<Option<ContactInfo>> {
-    read_json(
-        &store.read_conn(),
-        "SELECT json FROM contacts WHERE id = ?1",
-        [&id.0],
-    )
-}
-
-pub(super) fn list_contacts(store: &SqliteChatStore) -> Result<Vec<ContactInfo>> {
-    let mut contacts: Vec<ContactInfo> =
-        query_rows(&store.read_conn(), "SELECT json FROM contacts", [], |row| {
-            let json: String = row.get(0)?;
-            Ok(serde_json::from_str(&json)?)
-        })?;
-    contacts.sort_by(|a, b| {
-        let (a_name, b_name) = (a.display_name(), b.display_name());
-        a_name
-            .starts_with('+')
-            .cmp(&b_name.starts_with('+'))
-            .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    Ok(contacts)
-}
-
-pub(super) fn upsert_group(store: &SqliteChatStore, group: &GroupInfo) -> Result<()> {
-    store.conn().execute(
-        "INSERT OR REPLACE INTO groups (id, json) VALUES (?1, ?2)",
-        params![group.id.0, to_json(group)?],
-    )?;
-    Ok(())
-}
-
-pub(super) fn get_group(store: &SqliteChatStore, id: &ChatId) -> Result<Option<GroupInfo>> {
-    read_json(
-        &store.read_conn(),
-        "SELECT json FROM groups WHERE id = ?1",
-        [&id.0],
-    )
-}
-
-pub(super) fn list_common_groups(store: &SqliteChatStore, user: &UserId) -> Result<Vec<GroupInfo>> {
-    let conn = store.read_conn();
-    let mut aliases: std::collections::HashSet<UserId> = std::collections::HashSet::new();
-    aliases.insert(user.clone());
-    {
-        let mut stmt = conn.prepare_cached(
-            "SELECT lid FROM lid_pn_map WHERE pn = ?1
-             UNION
-             SELECT pn FROM lid_pn_map WHERE lid = ?1",
+impl SqliteChatStore {
+    pub fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO contacts (id, json) VALUES (?1, ?2)",
+            params![contact.id.0, to_json(contact)?],
         )?;
-        let rows = stmt.query_map([&user.0], |row| Ok(UserId(row.get(0)?)))?;
-        for row in rows {
-            aliases.insert(row?);
-        }
+        Ok(())
     }
-    let mut groups: Vec<GroupInfo> = query_rows(
-        &conn,
-        "SELECT g.json FROM groups g LEFT JOIN chats c ON c.id = g.id WHERE COALESCE(c.is_locked, 0) = 0",
-        [],
-        |row| {
-            let json: String = row.get(0)?;
-            Ok(serde_json::from_str(&json)?)
-        },
-    )?;
-    groups.retain(|group| group.participants.iter().any(|p| aliases.contains(&p.id)));
-    groups.sort_by(|a, b| {
-        a.subject
-            .to_lowercase()
-            .cmp(&b.subject.to_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    Ok(groups)
+
+    pub fn upsert_contacts_batch(&self, contacts: &[ContactInfo]) -> Result<()> {
+        if contacts.is_empty() {
+            return Ok(());
+        }
+        self.with_tx(|tx| {
+            let mut stmt =
+                tx.prepare_cached("INSERT OR REPLACE INTO contacts (id, json) VALUES (?1, ?2)")?;
+            for contact in contacts {
+                stmt.execute(params![contact.id.0, to_json(contact)?])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>> {
+        read_json(
+            &self.read_conn(),
+            "SELECT json FROM contacts WHERE id = ?1",
+            [&id.0],
+        )
+    }
+
+    pub fn list_contacts(&self) -> Result<Vec<ContactInfo>> {
+        let mut contacts: Vec<ContactInfo> =
+            query_rows(&self.read_conn(), "SELECT json FROM contacts", [], |row| {
+                let json: String = row.get(0)?;
+                Ok(serde_json::from_str(&json)?)
+            })?;
+        contacts.sort_by(|a, b| {
+            let (a_name, b_name) = (a.display_name(), b.display_name());
+            a_name
+                .starts_with('+')
+                .cmp(&b_name.starts_with('+'))
+                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(contacts)
+    }
+
+    pub fn upsert_group(&self, group: &GroupInfo) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO groups (id, json) VALUES (?1, ?2)",
+            params![group.id.0, to_json(group)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_group(&self, id: &ChatId) -> Result<Option<GroupInfo>> {
+        read_json(
+            &self.read_conn(),
+            "SELECT json FROM groups WHERE id = ?1",
+            [&id.0],
+        )
+    }
+
+    pub fn list_common_groups(&self, user: &UserId) -> Result<Vec<GroupInfo>> {
+        let conn = self.read_conn();
+        let mut aliases: std::collections::HashSet<UserId> = std::collections::HashSet::new();
+        aliases.insert(user.clone());
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT lid FROM lid_pn_map WHERE pn = ?1
+                 UNION
+                 SELECT pn FROM lid_pn_map WHERE lid = ?1",
+            )?;
+            let rows = stmt.query_map([&user.0], |row| Ok(UserId(row.get(0)?)))?;
+            for row in rows {
+                aliases.insert(row?);
+            }
+        }
+        let mut groups: Vec<GroupInfo> = query_rows(
+            &conn,
+            "SELECT g.json FROM groups g LEFT JOIN chats c ON c.id = g.id WHERE COALESCE(c.is_locked, 0) = 0",
+            [],
+            |row| {
+                let json: String = row.get(0)?;
+                Ok(serde_json::from_str(&json)?)
+            },
+        )?;
+        groups.retain(|group| group.participants.iter().any(|p| aliases.contains(&p.id)));
+        groups.sort_by(|a, b| {
+            a.subject
+                .to_lowercase()
+                .cmp(&b.subject.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(groups)
+    }
 }
 
 #[cfg(test)]

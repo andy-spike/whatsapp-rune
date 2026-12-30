@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::ChatSummary;
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, OfflineActionKind, SqliteChatStore};
+use crate::storage::{OfflineActionKind, SqliteChatStore};
 use crate::whatsapp::actions::{OfflineExecResult, flush_offline_queue_with};
 use crate::whatsapp::test_support::*;
 use std::sync::Mutex;

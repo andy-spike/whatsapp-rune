@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn cross_chat_reply_sets_remote_jid_and_stages_origin_chat() {
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use crate::whatsapp::{core::Core, jid};
     let (_app, worker) = crate::bridge::channel(None);
     let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());

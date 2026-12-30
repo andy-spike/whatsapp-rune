@@ -22,70 +22,61 @@ fn state_from_text(text: &str) -> ScheduledState {
     }
 }
 
-pub(super) fn save_scheduled_message(
-    store: &SqliteChatStore,
-    item: &ScheduledMessageItem,
-) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT OR REPLACE INTO scheduled_messages
-                 (id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        )?
-        .execute(params![
-            &item.id.0,
-            &item.chat_id.0,
-            &item.preview,
-            item.send_at,
-            &item.reveal_key_id,
-            &item.reveal_key,
-            item.created_at,
-            state_text(item.state),
-            item.ephemeral_expiration,
-        ])?;
-    Ok(())
-}
+impl SqliteChatStore {
+    pub fn save_scheduled_message(&self, item: &ScheduledMessageItem) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT OR REPLACE INTO scheduled_messages
+                     (id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?
+            .execute(params![
+                &item.id.0,
+                &item.chat_id.0,
+                &item.preview,
+                item.send_at,
+                &item.reveal_key_id,
+                &item.reveal_key,
+                item.created_at,
+                state_text(item.state),
+                item.ephemeral_expiration,
+            ])?;
+        Ok(())
+    }
 
-pub(super) fn update_scheduled_state(
-    store: &SqliteChatStore,
-    id: &MessageId,
-    state: ScheduledState,
-) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached("UPDATE scheduled_messages SET state = ?2 WHERE id = ?1")?
-        .execute(params![&id.0, state_text(state)])?;
-    Ok(changed > 0)
-}
+    pub fn update_scheduled_state(&self, id: &MessageId, state: ScheduledState) -> Result<bool> {
+        let changed = self
+            .conn()
+            .prepare_cached("UPDATE scheduled_messages SET state = ?2 WHERE id = ?1")?
+            .execute(params![&id.0, state_text(state)])?;
+        Ok(changed > 0)
+    }
 
-pub(super) fn mark_publishing_unconfirmed(store: &SqliteChatStore) -> Result<usize> {
-    let changed = store
-        .conn()
-        .prepare_cached(
-            "UPDATE scheduled_messages SET state = 'unconfirmed' WHERE state = 'publishing'",
-        )?
-        .execute([])?;
-    Ok(changed)
-}
+    pub fn mark_publishing_scheduled_unconfirmed(&self) -> Result<usize> {
+        let changed = self
+            .conn()
+            .prepare_cached(
+                "UPDATE scheduled_messages SET state = 'unconfirmed' WHERE state = 'publishing'",
+            )?
+            .execute([])?;
+        Ok(changed)
+    }
 
-pub(super) fn delete_scheduled_message(store: &SqliteChatStore, id: &MessageId) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached("DELETE FROM scheduled_messages WHERE id = ?1")?
-        .execute([&id.0])?;
-    Ok(changed > 0)
-}
+    pub fn delete_scheduled_message(&self, id: &MessageId) -> Result<bool> {
+        let changed = self
+            .conn()
+            .prepare_cached("DELETE FROM scheduled_messages WHERE id = ?1")?
+            .execute([&id.0])?;
+        Ok(changed > 0)
+    }
 
-pub(super) fn delete_scheduled_by_reveal(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached("DELETE FROM scheduled_messages WHERE reveal_key_id = ?1")?
-        .execute([reveal_key_id])?;
-    Ok(changed > 0)
+    pub fn delete_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<bool> {
+        let changed = self
+            .conn()
+            .prepare_cached("DELETE FROM scheduled_messages WHERE reveal_key_id = ?1")?
+            .execute([reveal_key_id])?;
+        Ok(changed > 0)
+    }
 }
 
 fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledMessageItem> {
@@ -103,60 +94,53 @@ fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledMessageIt
     })
 }
 
-pub(super) fn get_scheduled_message(
-    store: &SqliteChatStore,
-    id: &MessageId,
-) -> Result<Option<ScheduledMessageItem>> {
-    let conn = store.read_conn();
-    let item = conn
-        .prepare_cached(
-            "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
-             FROM scheduled_messages WHERE id = ?1",
-        )?
-        .query_row([&id.0], item_from_row)
-        .optional()?;
-    Ok(item)
-}
-
-pub(super) fn get_scheduled_by_reveal(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<Option<ScheduledMessageItem>> {
-    let conn = store.read_conn();
-    let item = conn
-        .prepare_cached(
-            "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
-             FROM scheduled_messages WHERE reveal_key_id = ?1
-             ORDER BY created_at DESC, id DESC LIMIT 1",
-        )?
-        .query_row([reveal_key_id], item_from_row)
-        .optional()?;
-    Ok(item)
-}
-
-pub(super) fn list_scheduled_messages(
-    store: &SqliteChatStore,
-    chat: Option<&ChatId>,
-) -> Result<Vec<ScheduledMessageItem>> {
-    let conn = store.read_conn();
-    let items = match chat {
-        Some(chat) => conn
+impl SqliteChatStore {
+    pub fn get_scheduled_message(&self, id: &MessageId) -> Result<Option<ScheduledMessageItem>> {
+        let conn = self.read_conn();
+        let item = conn
             .prepare_cached(
                 "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
-                 FROM scheduled_messages WHERE chat_id = ?1
-                 ORDER BY send_at ASC, id ASC",
+                 FROM scheduled_messages WHERE id = ?1",
             )?
-            .query_map([&chat.0], item_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-        None => conn
+            .query_row([&id.0], item_from_row)
+            .optional()?;
+        Ok(item)
+    }
+
+    pub fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> {
+        let conn = self.read_conn();
+        let item = conn
             .prepare_cached(
                 "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
-                 FROM scheduled_messages ORDER BY send_at ASC, id ASC",
+                 FROM scheduled_messages WHERE reveal_key_id = ?1
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
             )?
-            .query_map([], item_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-    };
-    Ok(items)
+            .query_row([reveal_key_id], item_from_row)
+            .optional()?;
+        Ok(item)
+    }
+
+    pub fn list_scheduled_messages(&self, chat: Option<&ChatId>) -> Result<Vec<ScheduledMessageItem>> {
+        let conn = self.read_conn();
+        let items = match chat {
+            Some(chat) => conn
+                .prepare_cached(
+                    "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
+                     FROM scheduled_messages WHERE chat_id = ?1
+                     ORDER BY send_at ASC, id ASC",
+                )?
+                .query_map([&chat.0], item_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            None => conn
+                .prepare_cached(
+                    "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
+                     FROM scheduled_messages ORDER BY send_at ASC, id ASC",
+                )?
+                .query_map([], item_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        Ok(items)
+    }
 }
 
 #[cfg(test)]

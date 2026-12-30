@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn scheduled_posted_removes_row_and_reports_failure_status() {
-        use crate::storage::{ChatStore, SqliteChatStore};
+        use crate::storage::SqliteChatStore;
         let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
         let (app, worker) = crate::bridge::channel(None);
         let dir = std::env::temp_dir().join(format!("wr-sched-fail-test-{}", std::process::id()));
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn scheduled_posted_true_inserts_history_message_and_deletes_row() {
-        use crate::storage::{ChatStore, SqliteChatStore};
+        use crate::storage::SqliteChatStore;
         let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
         let (app, worker) = crate::bridge::channel(None);
         let dir = std::env::temp_dir().join(format!("wr-sched-ok-test-{}", std::process::id()));
@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn startup_conversion_keeps_reveal_key_and_marks_publishing_unconfirmed() {
-        use crate::storage::{ChatStore, SqliteChatStore};
+        use crate::storage::SqliteChatStore;
         let store = SqliteChatStore::open_in_memory().unwrap();
         let item = ScheduledMessageItem {
             id: MessageId::new("S1"),
@@ -732,7 +732,7 @@ mod tests {
 
     #[test]
     fn scheduled_posted_uses_send_at_and_inherits_chat_ephemeral_expiration() {
-        use crate::storage::{ChatStore, SqliteChatStore};
+        use crate::storage::SqliteChatStore;
         let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
         let (_app, worker) = crate::bridge::channel(None);
         let dir = std::env::temp_dir().join(format!("wr-sched-eph-test-{}", std::process::id()));

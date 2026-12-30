@@ -68,12 +68,9 @@ pub(super) fn sanitize_message_for_storage(
     }
 }
 
-pub(super) fn upsert_messages_with_raw(
-    store: &SqliteChatStore,
-    messages: &[MessageItem],
-    raw: &[(MessageId, Vec<u8>)],
-) -> Result<()> {
-    store.with_tx(|tx| {
+impl SqliteChatStore {
+    pub fn upsert_messages_with_raw(&self, messages: &[MessageItem], raw: &[(MessageId, Vec<u8>)]) -> Result<()> {
+        self.with_tx(|tx| {
         for message in messages {
             let message = sanitize_message_for_storage(message);
             write_message(tx, &message)?;
@@ -91,13 +88,8 @@ pub(super) fn upsert_messages_with_raw(
     })
 }
 
-pub(super) fn save_message_with_chat(
-    store: &SqliteChatStore,
-    message: &MessageItem,
-    raw: Option<&[u8]>,
-    chat: &ChatSummary,
-) -> Result<()> {
-    store.with_tx(|tx| {
+    pub fn save_message_with_chat(&self, message: &MessageItem, raw: Option<&[u8]>, chat: &ChatSummary) -> Result<()> {
+        self.with_tx(|tx| {
         let message = sanitize_message_for_storage(message);
         write_message(tx, &message)?;
         if let Some(raw) = raw {
@@ -111,45 +103,35 @@ pub(super) fn save_message_with_chat(
     })
 }
 
-pub(super) fn upsert_message(store: &SqliteChatStore, message: &MessageItem) -> Result<()> {
-    upsert_messages(store, std::slice::from_ref(message))
-}
+    pub fn upsert_message(&self, message: &MessageItem) -> Result<()> {
+        self.upsert_messages(std::slice::from_ref(message))
+    }
 
-pub(super) fn replace_message(store: &SqliteChatStore, message: &MessageItem) -> Result<()> {
-    store.with_tx(|tx| {
-        let message = sanitize_message_for_storage(message);
-        write_message_as(tx, &message, WriteMode::Replace)
-    })
-}
-
-pub(super) fn upsert_messages(store: &SqliteChatStore, messages: &[MessageItem]) -> Result<()> {
-    store.with_tx(|tx| {
-        for message in messages {
+    pub fn replace_message(&self, message: &MessageItem) -> Result<()> {
+        self.with_tx(|tx| {
             let message = sanitize_message_for_storage(message);
-            write_message(tx, &message)?;
-        }
-        Ok(())
-    })
-}
+            write_message_as(tx, &message, WriteMode::Replace)
+        })
+    }
 
-pub(super) fn list_messages(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    before: Option<&MessageCursor>,
-    limit: usize,
-) -> Result<Vec<MessageItem>> {
-    let now = store.query_now();
-    older_than(&store.read_conn(), now, chat, before, limit)
-}
+    pub fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> {
+        self.with_tx(|tx| {
+            for message in messages {
+                let message = sanitize_message_for_storage(message);
+                write_message(tx, &message)?;
+            }
+            Ok(())
+        })
+    }
 
-pub(super) fn list_messages_around(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    limit: usize,
-) -> Result<Vec<MessageItem>> {
-    let conn = store.read_conn();
-    let now = store.query_now();
+    pub fn list_messages(&self, chat: &ChatId, before: Option<&MessageCursor>, limit: usize) -> Result<Vec<MessageItem>> {
+        let now = self.query_now();
+        older_than(&self.read_conn(), now, chat, before, limit)
+    }
+
+    pub fn list_messages_around(&self, chat: &ChatId, id: &MessageId, limit: usize) -> Result<Vec<MessageItem>> {
+        let conn = self.read_conn();
+        let now = self.query_now();
     let Some(target) = read_message_at(&conn, now, chat, id)? else {
         return Ok(Vec::new());
     };
@@ -184,25 +166,17 @@ pub(super) fn list_messages_around(
     Ok(page)
 }
 
-pub(super) fn get_message(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<Option<MessageItem>> {
-    let now = store.query_now();
-    read_message_at(&store.read_conn(), now, chat, id)
-}
-
-pub(super) fn get_messages_by_ids(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    ids: &[MessageId],
-) -> Result<HashMap<MessageId, MessageItem>> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
+    pub fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
+        let now = self.query_now();
+        read_message_at(&self.read_conn(), now, chat, id)
     }
-    let conn = store.read_conn();
-    let now = store.query_now();
+
+    pub fn get_messages_by_ids(&self, chat: &ChatId, ids: &[MessageId]) -> Result<HashMap<MessageId, MessageItem>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.read_conn();
+        let now = self.query_now();
     let filter = not_expired_sql("", now);
     let mut out = HashMap::new();
     for chunk in ids.chunks(400) {
@@ -233,36 +207,28 @@ pub(super) fn get_messages_by_ids(
     Ok(out)
 }
 
-pub(super) fn commit_history_conversation(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    existing_updates: &[HistoryExistingUpdate],
-    messages: &[MessageItem],
-    raw: &[(MessageId, Vec<u8>)],
-    wire_senders: &[(MessageId, String)],
-) -> Result<Vec<MessageId>> {
-    commit_history_conversation_with_secrets(
-        store,
-        chat,
-        existing_updates,
-        messages,
-        raw,
-        wire_senders,
-        &[],
-    )
-}
+    pub fn commit_history_conversation(
+        &self,
+        chat: &ChatId,
+        existing_updates: &[HistoryExistingUpdate],
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+        wire_senders: &[(MessageId, String)],
+    ) -> Result<Vec<MessageId>> {
+        self.commit_history_conversation_with_secrets(chat, existing_updates, messages, raw, wire_senders, &[])
+    }
 
-pub(super) fn commit_history_conversation_with_secrets(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    existing_updates: &[HistoryExistingUpdate],
-    messages: &[MessageItem],
-    raw: &[(MessageId, Vec<u8>)],
-    wire_senders: &[(MessageId, String)],
-    secrets: &[(MessageId, Vec<u8>)],
-) -> Result<Vec<MessageId>> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn commit_history_conversation_with_secrets(
+        &self,
+        chat: &ChatId,
+        existing_updates: &[HistoryExistingUpdate],
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+        wire_senders: &[(MessageId, String)],
+        secrets: &[(MessageId, Vec<u8>)],
+    ) -> Result<Vec<MessageId>> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let mut changed = Vec::new();
         {
             let mut star_stmt = tx
@@ -320,17 +286,13 @@ pub(super) fn commit_history_conversation_with_secrets(
     })
 }
 
-pub(super) fn delete_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
-    delete_message_collecting_quotes(store, chat, id).map(|(deleted, _)| deleted)
-}
+    pub fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.delete_message_collecting_quotes(chat, id).map(|(deleted, _)| deleted)
+    }
 
-pub(super) fn delete_message_collecting_quotes(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn delete_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         type MediaRow = (String, Option<String>, Option<String>, Option<String>);
         let row: Option<MediaRow> = tx
             .prepare_cached(
@@ -393,17 +355,18 @@ pub(super) fn delete_message_collecting_quotes(
     })
 }
 
-pub(super) fn mark_deleted(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
-    store.with_tx(|tx| {
-        let changed = mark_deleted_in_tx(tx, chat, id)?;
-        if changed {
-            tx.execute(
-                "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
-                [&chat.0, &id.0],
-            )?;
-        }
-        Ok(changed)
-    })
+    pub fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.with_tx(|tx| {
+            let changed = mark_deleted_in_tx(tx, chat, id)?;
+            if changed {
+                tx.execute(
+                    "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
+                    [&chat.0, &id.0],
+                )?;
+            }
+            Ok(changed)
+        })
+    }
 }
 
 const SCRUB_SQL: &str = "UPDATE messages
@@ -470,36 +433,29 @@ pub(super) fn scrub_deleted_in_tx(
     Ok((true, redacted))
 }
 
-pub(super) fn scrub_deleted_message_collecting_quotes(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
-        let is_deleted: bool = tx
-            .prepare_cached("SELECT deleted FROM messages WHERE chat_id = ?1 AND id = ?2")?
-            .query_row([&chat.0, &id.0], |row| row.get(0))
-            .optional()?
-            .unwrap_or(false);
-        if !is_deleted {
-            return Ok((false, Vec::new()));
-        }
-        scrub_deleted_in_tx(tx, chat, id, now)
-    })
-}
+impl SqliteChatStore {
+    pub fn scrub_deleted_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
+            let is_deleted: bool = tx
+                .prepare_cached("SELECT deleted FROM messages WHERE chat_id = ?1 AND id = ?2")?
+                .query_row([&chat.0, &id.0], |row| row.get(0))
+                .optional()?
+                .unwrap_or(false);
+            if !is_deleted {
+                return Ok((false, Vec::new()));
+            }
+            scrub_deleted_in_tx(tx, chat, id, now)
+        })
+    }
 
-pub(super) fn scrub_deleted_message(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<bool> {
-    scrub_deleted_message_collecting_quotes(store, chat, id).map(|(scrubbed, _)| scrubbed)
-}
+    pub fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.scrub_deleted_message_collecting_quotes(chat, id).map(|(scrubbed, _)| scrubbed)
+    }
 
-pub(super) fn scrub_all_deleted_messages(store: &SqliteChatStore) -> Result<usize> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn scrub_all_deleted_messages(&self) -> Result<usize> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let rows: Vec<ScrubRow> = {
             let mut stmt = tx.prepare_cached(
                 "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
@@ -552,34 +508,17 @@ pub(super) fn scrub_all_deleted_messages(store: &SqliteChatStore) -> Result<usiz
     })
 }
 
-pub(super) fn update_body(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    body: &str,
-) -> Result<bool> {
-    update_body_at(store, chat, id, body, 0)
-}
+    pub fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
+        self.update_body_at(chat, id, body, 0)
+    }
 
-pub(super) fn update_body_at(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    body: &str,
-    edited_at: i64,
-) -> Result<bool> {
-    update_body_inner(store, chat, id, body, None, edited_at)
-}
+    pub fn update_body_at(&self, chat: &ChatId, id: &MessageId, body: &str, edited_at: i64) -> Result<bool> {
+        update_body_inner(self, chat, id, body, None, edited_at)
+    }
 
-pub(super) fn update_body_and_mentions_at(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    body: &str,
-    mentions: &[Mention],
-    edited_at: i64,
-) -> Result<bool> {
-    update_body_inner(store, chat, id, body, Some(mentions), edited_at)
+    pub fn update_body_and_mentions_at(&self, chat: &ChatId, id: &MessageId, body: &str, mentions: &[Mention], edited_at: i64) -> Result<bool> {
+        update_body_inner(self, chat, id, body, Some(mentions), edited_at)
+    }
 }
 
 fn update_body_inner(
@@ -657,31 +596,20 @@ fn update_body_inner(
     })
 }
 
-pub(super) fn set_message_ephemeral_expiration(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    expiration: u32,
-) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached(
-            "UPDATE messages SET ephemeral_expiration = ?3
-             WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND ephemeral_expiration != ?3",
-        )?
-        .execute(params![&chat.0, &id.0, expiration])?;
-    Ok(changed > 0)
-}
+impl SqliteChatStore {
+    pub fn set_message_ephemeral_expiration(&self, chat: &ChatId, id: &MessageId, expiration: u32) -> Result<bool> {
+        let changed = self
+            .conn()
+            .prepare_cached(
+                "UPDATE messages SET ephemeral_expiration = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND ephemeral_expiration != ?3",
+            )?
+            .execute(params![&chat.0, &id.0, expiration])?;
+        Ok(changed > 0)
+    }
 
-pub(super) fn restore_message_body(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    body: &str,
-    edited: bool,
-    edited_at: i64,
-) -> Result<bool> {
-    store.with_tx(|tx| {
+    pub fn restore_message_body(&self, chat: &ChatId, id: &MessageId, body: &str, edited: bool, edited_at: i64) -> Result<bool> {
+        self.with_tx(|tx| {
         let stored: Option<(i64, String, bool, bool)> = tx
             .prepare_cached(
                 "SELECT row_id, kind_json, deleted, view_once
@@ -708,25 +636,16 @@ pub(super) fn restore_message_body(
     })
 }
 
-pub(super) fn get_message_edited_at(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<Option<i64>> {
-    Ok(store
-        .read_conn()
-        .prepare_cached("SELECT edited_at FROM messages WHERE chat_id = ?1 AND id = ?2")?
-        .query_row([&chat.0, &id.0], |row| row.get(0))
-        .optional()?)
-}
+    pub fn get_message_edited_at(&self, chat: &ChatId, id: &MessageId) -> Result<Option<i64>> {
+        Ok(self
+            .read_conn()
+            .prepare_cached("SELECT edited_at FROM messages WHERE chat_id = ?1 AND id = ?2")?
+            .query_row([&chat.0, &id.0], |row| row.get(0))
+            .optional()?)
+    }
 
-pub(super) fn update_message_kind(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    kind: &MessageKind,
-) -> Result<bool> {
-    store.with_tx(|tx| {
+    pub fn update_message_kind(&self, chat: &ChatId, id: &MessageId, kind: &MessageKind) -> Result<bool> {
+        self.with_tx(|tx| {
         let stored: Option<(i64, bool, bool)> = tx
             .prepare_cached(
                 "SELECT row_id, deleted, view_once FROM messages
@@ -764,13 +683,9 @@ pub(super) fn update_message_kind(
     })
 }
 
-pub(super) fn set_message_timestamp(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    timestamp: i64,
-) -> Result<bool> {
-    store.with_tx(|tx| update_message_timestamp_in_tx(tx, chat, id, timestamp))
+    pub fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
+        self.with_tx(|tx| update_message_timestamp_in_tx(tx, chat, id, timestamp))
+    }
 }
 
 pub(super) mod offline_queue;

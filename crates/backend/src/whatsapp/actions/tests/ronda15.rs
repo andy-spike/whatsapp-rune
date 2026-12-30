@@ -5,7 +5,7 @@ use crate::domain::{
     ReceiptState, STATUS_TTL_SECS, StatusContent, StatusItem, UserId,
 };
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::actions;
 use crate::whatsapp::actions::message_ops::{
     apply_edit_result_with_mentions, edited_message_content_with_mentions,

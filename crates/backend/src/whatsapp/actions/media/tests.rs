@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::bridge;
-use crate::storage::{ChatStore, MediaShaSibling, SqliteChatStore};
+use crate::storage::{MediaShaSibling, SqliteChatStore};
 
 #[test]
 pub fn progress_writer_persists_bytes_and_emits_throttled_monotonic_progress() {

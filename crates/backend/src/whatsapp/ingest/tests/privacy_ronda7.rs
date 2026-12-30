@@ -412,7 +412,7 @@ fn group_keep_undo_requires_sender_author_or_admin() {
 #[test]
 fn synced_outgoing_view_once_is_scrubbed_and_view_once_edits_rejected() {
     use crate::bridge;
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use crate::whatsapp::core::Core;
     use whatsapp_rust::types::events::{BatchOrigin, MessageBatch};
 

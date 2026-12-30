@@ -21,8 +21,9 @@ pub(super) fn clear_last_message(chat: &mut ChatSummary) {
     chat.last_receipt = None;
 }
 
-pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(String, String)>> {
-    let conn = store.read_conn();
+impl SqliteChatStore {
+    pub fn list_unmerged_lid_pairs(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT l.lid, l.pn
          FROM lid_pn_map l
@@ -65,15 +66,12 @@ pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(St
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn remap_user_in_group_messages(
-    store: &SqliteChatStore,
-    from_lid: &UserId,
-    into_pn: &UserId,
-) -> Result<()> {
-    if from_lid == into_pn {
-        return Ok(());
+    pub fn remap_user_in_group_messages(&self, from_lid: &UserId, into_pn: &UserId) -> Result<()> {
+        if from_lid == into_pn {
+            return Ok(());
+        }
+        self.with_tx(|tx| remap_user_in_group_messages_in_tx(tx, &from_lid.0, &into_pn.0))
     }
-    store.with_tx(|tx| remap_user_in_group_messages_in_tx(tx, &from_lid.0, &into_pn.0))
 }
 
 pub(super) fn remap_user_in_group_messages_in_tx(

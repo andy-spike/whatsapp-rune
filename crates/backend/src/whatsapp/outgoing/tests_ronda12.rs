@@ -1,6 +1,6 @@
 use super::*;
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use image::ImageDecoder;
 use image::metadata::Orientation;
 use std::io::Read;

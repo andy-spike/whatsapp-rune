@@ -1,5 +1,4 @@
 use super::*;
-use crate::storage::ChatStore as _;
 use crate::whatsapp::test_support::Rig;
 
 #[test]

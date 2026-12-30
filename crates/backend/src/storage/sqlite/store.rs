@@ -220,36 +220,89 @@ impl SqliteChatStore {
             .execute(params![chat.0, value])?;
         Ok(changed > 0)
     }
-}
+    pub fn set_message_edited_at(&self, chat: &ChatId, id: &MessageId, edited_at: i64) -> Result<bool> {
+        self.update_message_column("edited_at", chat, id, edited_at)
+    }
 
-pub(super) fn get_account_owner(store: &SqliteChatStore) -> Result<Option<AccountOwner>> {
-    Ok(store
-        .read_conn()
-        .query_row("SELECT pn, lid FROM account_meta WHERE id = 1", [], |row| {
-            Ok(AccountOwner {
-                pn: row.get(0)?,
-                lid: row.get(1)?,
+    pub fn set_clock_offset_secs(&self, offset: i64) {
+        self.clock_offset_secs.store(offset, Ordering::SeqCst);
+    }
+
+    pub fn effective_now(&self) -> i64 {
+        self.query_now()
+    }
+
+    pub fn get_account_owner(&self) -> Result<Option<AccountOwner>> {
+        Ok(self
+            .read_conn()
+            .query_row("SELECT pn, lid FROM account_meta WHERE id = 1", [], |row| {
+                Ok(AccountOwner {
+                    pn: row.get(0)?,
+                    lid: row.get(1)?,
+                })
             })
-        })
-        .optional()?
-        .filter(|owner| owner.pn.is_some() || owner.lid.is_some()))
-}
+            .optional()?
+            .filter(|owner| owner.pn.is_some() || owner.lid.is_some()))
+    }
 
-pub(super) fn set_account_owner(store: &SqliteChatStore, owner: &AccountOwner) -> Result<()> {
-    store.conn().execute(
-        "INSERT INTO account_meta (id, pn, lid) VALUES (1, ?1, ?2)
-         ON CONFLICT (id) DO UPDATE SET pn = excluded.pn, lid = excluded.lid",
-        params![owner.pn, owner.lid],
-    )?;
-    Ok(())
-}
+    pub fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO account_meta (id, pn, lid) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET pn = excluded.pn, lid = excluded.lid",
+            params![owner.pn, owner.lid],
+        )?;
+        Ok(())
+    }
 
-pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
-    clear_account_data_inner(store, true)
-}
+    pub fn clear_account_data(&self) -> Result<()> {
+        clear_account_data_inner(self, true)
+    }
 
-pub(super) fn clear_account_data_keeping_session(store: &SqliteChatStore) -> Result<()> {
-    clear_account_data_inner(store, false)
+    pub fn clear_account_data_keeping_session(&self) -> Result<()> {
+        clear_account_data_inner(self, false)
+    }
+
+    pub fn check_integrity(&self) -> Result<()> {
+        backup::quick_check_connection(&self.read_conn())
+    }
+
+    pub fn create_backup(&self, kind: DatabaseBackupKind, now: i64) -> Result<Option<DatabaseBackupInfo>> {
+        let expected_gen = self.wipe_gen();
+        let Some((conn, db)) = open_backup_conn(self)? else {
+            return Ok(None);
+        };
+        backup::create_kind_checked(
+            &conn,
+            &db,
+            kind,
+            now,
+            &self.backup_lock,
+            &self.wipe_gen,
+            expected_gen,
+        )
+    }
+
+    pub fn create_routine_backup_if_due(&self, now: i64) -> Result<Option<DatabaseBackupInfo>> {
+        let expected_gen = self.wipe_gen();
+        let Some((conn, db)) = open_backup_conn(self)? else {
+            return Ok(None);
+        };
+        backup::create_routine_if_due_checked(
+            &conn,
+            &db,
+            now,
+            &self.backup_lock,
+            &self.wipe_gen,
+            expected_gen,
+        )
+    }
+
+    pub fn list_backups(&self) -> Result<Vec<DatabaseBackupInfo>> {
+        let Some(db) = self.conn().path().map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
+            return Ok(Vec::new());
+        };
+        Ok(backup::list_backups(&db))
+    }
 }
 
 fn checkpoint_truncate_checked(conn: &Connection) -> Result<()> {
@@ -374,10 +427,6 @@ fn clear_account_data_inner(store: &SqliteChatStore, wipe_session: bool) -> Resu
     Ok(())
 }
 
-pub(super) fn check_integrity(store: &SqliteChatStore) -> Result<()> {
-    backup::quick_check_connection(&store.read_conn())
-}
-
 fn open_backup_conn(store: &SqliteChatStore) -> Result<Option<(Connection, std::path::PathBuf)>> {
     let Some(db) = store
         .read_conn()
@@ -393,51 +442,6 @@ fn open_backup_conn(store: &SqliteChatStore) -> Result<Option<(Connection, std::
     )?;
     conn.busy_timeout(Duration::from_millis(5000))?;
     Ok(Some((conn, db)))
-}
-
-pub(super) fn create_backup(
-    store: &SqliteChatStore,
-    kind: DatabaseBackupKind,
-    now: i64,
-) -> Result<Option<DatabaseBackupInfo>> {
-    let expected_gen = store.wipe_gen();
-    let Some((conn, db)) = open_backup_conn(store)? else {
-        return Ok(None);
-    };
-    backup::create_kind_checked(
-        &conn,
-        &db,
-        kind,
-        now,
-        &store.backup_lock,
-        &store.wipe_gen,
-        expected_gen,
-    )
-}
-
-pub(super) fn create_routine_backup_if_due(
-    store: &SqliteChatStore,
-    now: i64,
-) -> Result<Option<DatabaseBackupInfo>> {
-    let expected_gen = store.wipe_gen();
-    let Some((conn, db)) = open_backup_conn(store)? else {
-        return Ok(None);
-    };
-    backup::create_routine_if_due_checked(
-        &conn,
-        &db,
-        now,
-        &store.backup_lock,
-        &store.wipe_gen,
-        expected_gen,
-    )
-}
-
-pub(super) fn list_backups(store: &SqliteChatStore) -> Result<Vec<DatabaseBackupInfo>> {
-    let Some(db) = store.conn().path().map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
-        return Ok(Vec::new());
-    };
-    Ok(backup::list_backups(&db))
 }
 
 #[cfg(test)]

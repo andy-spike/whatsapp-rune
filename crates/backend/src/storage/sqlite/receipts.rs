@@ -6,181 +6,171 @@ use super::sql::{query_rows, to_json};
 use crate::domain::{ChatId, MessageId, MessageReceiptEntry, ReceiptState, UserId};
 use crate::storage::Result;
 
-pub(super) fn update_receipt(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    receipt: ReceiptState,
-) -> Result<bool> {
-    store.with_tx(|tx| update_receipt_in_tx(tx, chat, id, receipt))
-}
+impl SqliteChatStore {
+    pub fn update_receipt(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        receipt: ReceiptState,
+    ) -> Result<bool> {
+        self.with_tx(|tx| update_receipt_in_tx(tx, chat, id, receipt))
+    }
 
-pub(super) fn record_message_receipt(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    user: &UserId,
-    receipt: ReceiptState,
-    played: bool,
-    at: i64,
-) -> Result<bool> {
-    store.with_tx(|tx| {
-        let exists = tx
-            .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
-            .exists([&chat.0, &id.0])?;
-        if !exists {
-            return Ok(false);
-        }
-        let existing: Option<(Option<i64>, Option<i64>, Option<i64>)> = tx
-            .prepare_cached(
-                "SELECT delivered_at, read_at, played_at FROM message_receipts
-                 WHERE chat_id = ?1 AND message_id = ?2 AND user_id = ?3",
-            )?
-            .query_row([&chat.0, &id.0, &user.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .optional()?;
-        let (mut delivered_at, mut read_at, mut played_at) = existing.unwrap_or((None, None, None));
-        match receipt {
-            ReceiptState::Delivered => {
-                delivered_at = earlier_receipt(delivered_at, at);
+    pub fn record_message_receipt(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        user: &UserId,
+        receipt: ReceiptState,
+        played: bool,
+        at: i64,
+    ) -> Result<bool> {
+        self.with_tx(|tx| {
+            let exists = tx
+                .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
+                .exists([&chat.0, &id.0])?;
+            if !exists {
+                return Ok(false);
             }
-            ReceiptState::Read => {
-                read_at = earlier_receipt(read_at, at);
+            let existing: Option<(Option<i64>, Option<i64>, Option<i64>)> = tx
+                .prepare_cached(
+                    "SELECT delivered_at, read_at, played_at FROM message_receipts
+                     WHERE chat_id = ?1 AND message_id = ?2 AND user_id = ?3",
+                )?
+                .query_row([&chat.0, &id.0, &user.0], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()?;
+            let (mut delivered_at, mut read_at, mut played_at) = existing.unwrap_or((None, None, None));
+            match receipt {
+                ReceiptState::Delivered => {
+                    delivered_at = earlier_receipt(delivered_at, at);
+                }
+                ReceiptState::Read => {
+                    read_at = earlier_receipt(read_at, at);
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        if played {
-            played_at = earlier_receipt(played_at, at);
-        }
-        let next = (delivered_at, read_at, played_at);
-        if next == (None, None, None) {
-            return Ok(false);
-        }
-        if existing == Some(next) {
-            return Ok(true);
-        }
-        tx.execute(
-            "INSERT INTO message_receipts
-                 (chat_id, message_id, user_id, delivered_at, read_at, played_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
-                 delivered_at = excluded.delivered_at,
-                 read_at = excluded.read_at,
-                 played_at = excluded.played_at",
-            params![&chat.0, &id.0, &user.0, delivered_at, read_at, played_at],
+            if played {
+                played_at = earlier_receipt(played_at, at);
+            }
+            let next = (delivered_at, read_at, played_at);
+            if next == (None, None, None) {
+                return Ok(false);
+            }
+            if existing == Some(next) {
+                return Ok(true);
+            }
+            tx.execute(
+                "INSERT INTO message_receipts
+                     (chat_id, message_id, user_id, delivered_at, read_at, played_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
+                     delivered_at = excluded.delivered_at,
+                     read_at = excluded.read_at,
+                     played_at = excluded.played_at",
+                params![&chat.0, &id.0, &user.0, delivered_at, read_at, played_at],
+            )?;
+            Ok(true)
+        })
+    }
+
+    pub fn list_message_receipts(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<Vec<MessageReceiptEntry>> {
+        query_rows(
+            &self.read_conn(),
+            "SELECT user_id, delivered_at, read_at, played_at FROM message_receipts
+             WHERE chat_id = ?1 AND message_id = ?2 ORDER BY user_id",
+            [&chat.0, &id.0],
+            |row| {
+                Ok(MessageReceiptEntry {
+                    user_id: UserId(row.get(0)?),
+                    user_name: None,
+                    delivered_at: row.get(1)?,
+                    read_at: row.get(2)?,
+                    played_at: row.get(3)?,
+                })
+            },
+        )
+    }
+
+    pub fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let pending_json = to_json(&ReceiptState::Pending)?;
+        let sent_json = to_json(&ReceiptState::Sent)?;
+        let failed_json = to_json(&ReceiptState::Failed)?;
+        let updated = self.conn().execute(
+            "UPDATE messages SET receipt = ?3
+             WHERE chat_id = ?1 AND id = ?2 AND outgoing = 1 AND receipt IN (?4, ?5)",
+            params![&chat.0, &id.0, &failed_json, &pending_json, &sent_json],
         )?;
-        Ok(true)
-    })
-}
+        Ok(updated > 0)
+    }
 
-pub(super) fn list_message_receipts(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<Vec<MessageReceiptEntry>> {
-    query_rows(
-        &store.read_conn(),
-        "SELECT user_id, delivered_at, read_at, played_at FROM message_receipts
-         WHERE chat_id = ?1 AND message_id = ?2 ORDER BY user_id",
-        [&chat.0, &id.0],
-        |row| {
-            Ok(MessageReceiptEntry {
-                user_id: UserId(row.get(0)?),
-                user_name: None,
-                delivered_at: row.get(1)?,
-                read_at: row.get(2)?,
-                played_at: row.get(3)?,
-            })
-        },
-    )
-}
-
-pub(super) fn set_receipt_failed(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<bool> {
-    let pending_json = to_json(&ReceiptState::Pending)?;
-    let sent_json = to_json(&ReceiptState::Sent)?;
-    let failed_json = to_json(&ReceiptState::Failed)?;
-    let updated = store.conn().execute(
-        "UPDATE messages SET receipt = ?3
-         WHERE chat_id = ?1 AND id = ?2 AND outgoing = 1 AND receipt IN (?4, ?5)",
-        params![&chat.0, &id.0, &failed_json, &pending_json, &sent_json],
-    )?;
-    Ok(updated > 0)
-}
-
-pub(super) fn mark_incoming_read(store: &SqliteChatStore, chat: &ChatId) -> Result<usize> {
-    let read_json = to_json(&ReceiptState::Read)?;
-    let updated = store.conn().execute(
-        "UPDATE messages SET receipt = ?2
-         WHERE chat_id = ?1 AND outgoing = 0 AND receipt != ?2",
-        params![&chat.0, &read_json],
-    )?;
-    Ok(updated)
-}
-
-pub(super) fn mark_incoming_read_up_to(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    up_to_ts: i64,
-) -> Result<usize> {
-    let read_json = to_json(&ReceiptState::Read)?;
-    let updated = store.conn().execute(
-        "UPDATE messages SET receipt = ?3
-         WHERE chat_id = ?1 AND outgoing = 0 AND receipt != ?3 AND timestamp <= ?2",
-        params![&chat.0, up_to_ts, &read_json],
-    )?;
-    Ok(updated)
-}
-
-pub(super) fn count_unread_incoming_after(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    after_ts: i64,
-) -> Result<u32> {
-    let read_json = to_json(&ReceiptState::Read)?;
-    let filter = not_expired_sql("", store.query_now());
-    let count: i64 = store
-        .read_conn()
-        .prepare_cached(&format!(
-            "SELECT COUNT(*) FROM messages
-             WHERE chat_id = ?1 AND outgoing = 0 AND deleted = 0
-               AND receipt != ?3 AND timestamp > ?2 AND {filter}"
-        ))?
-        .query_row(params![&chat.0, after_ts, &read_json], |row| row.get(0))?;
-    Ok(count.max(0) as u32)
-}
-
-pub(super) fn fail_all_pending_outgoing(store: &SqliteChatStore) -> Result<usize> {
-    let pending_json = to_json(&ReceiptState::Pending)?;
-    let failed_json = to_json(&ReceiptState::Failed)?;
-    store.with_tx(|tx| {
-        let updated = tx.execute(
+    pub fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize> {
+        let read_json = to_json(&ReceiptState::Read)?;
+        let updated = self.conn().execute(
             "UPDATE messages SET receipt = ?2
-             WHERE outgoing = 1 AND receipt = ?1
-               AND NOT EXISTS (
-                   SELECT 1 FROM offline_queue q
-                   WHERE q.chat_id = messages.chat_id
-                     AND json_extract(q.kind_json, '$.SendMessage.message_id') = messages.id
-               )",
-            params![&pending_json, &failed_json],
-        )?;
-        tx.execute(
-            "UPDATE chats SET last_receipt = ?2
-             WHERE last_message_outgoing = 1 AND last_receipt = ?1
-               AND COALESCE((
-                   SELECT m.receipt FROM messages m
-                   WHERE m.chat_id = chats.id
-                   ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
-                   LIMIT 1
-               ), '') != ?1",
-            params![&pending_json, &failed_json],
+             WHERE chat_id = ?1 AND outgoing = 0 AND receipt != ?2",
+            params![&chat.0, &read_json],
         )?;
         Ok(updated)
-    })
+    }
+
+    pub fn mark_incoming_read_up_to(&self, chat: &ChatId, up_to_ts: i64) -> Result<usize> {
+        let read_json = to_json(&ReceiptState::Read)?;
+        let updated = self.conn().execute(
+            "UPDATE messages SET receipt = ?3
+             WHERE chat_id = ?1 AND outgoing = 0 AND receipt != ?3 AND timestamp <= ?2",
+            params![&chat.0, up_to_ts, &read_json],
+        )?;
+        Ok(updated)
+    }
+
+    pub fn count_unread_incoming_after(&self, chat: &ChatId, after_ts: i64) -> Result<u32> {
+        let read_json = to_json(&ReceiptState::Read)?;
+        let filter = not_expired_sql("", self.query_now());
+        let count: i64 = self
+            .read_conn()
+            .prepare_cached(&format!(
+                "SELECT COUNT(*) FROM messages
+                 WHERE chat_id = ?1 AND outgoing = 0 AND deleted = 0
+                   AND receipt != ?3 AND timestamp > ?2 AND {filter}"
+            ))?
+            .query_row(params![&chat.0, after_ts, &read_json], |row| row.get(0))?;
+        Ok(count.max(0) as u32)
+    }
+
+    pub fn fail_all_pending_outgoing(&self) -> Result<usize> {
+        let pending_json = to_json(&ReceiptState::Pending)?;
+        let failed_json = to_json(&ReceiptState::Failed)?;
+        self.with_tx(|tx| {
+            let updated = tx.execute(
+                "UPDATE messages SET receipt = ?2
+                 WHERE outgoing = 1 AND receipt = ?1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM offline_queue q
+                       WHERE q.chat_id = messages.chat_id
+                         AND json_extract(q.kind_json, '$.SendMessage.message_id') = messages.id
+                   )",
+                params![&pending_json, &failed_json],
+            )?;
+            tx.execute(
+                "UPDATE chats SET last_receipt = ?2
+                 WHERE last_message_outgoing = 1 AND last_receipt = ?1
+                   AND COALESCE((
+                       SELECT m.receipt FROM messages m
+                       WHERE m.chat_id = chats.id
+                       ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
+                       LIMIT 1
+                   ), '') != ?1",
+                params![&pending_json, &failed_json],
+            )?;
+            Ok(updated)
+        })
+    }
 }
 
 pub(super) fn earlier_receipt(existing: Option<i64>, at: i64) -> Option<i64> {

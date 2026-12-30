@@ -13,16 +13,13 @@ use crate::domain::{
 };
 use crate::storage::Result;
 
-pub(super) fn merge_chat_atomic(
-    store: &SqliteChatStore,
-    from: &ChatId,
-    into: &ChatId,
-) -> Result<Option<(ChatSummary, bool)>> {
-    if from == into {
-        return Ok(None);
-    }
-    let now = store.query_now();
-    store.with_tx(|tx| {
+impl SqliteChatStore {
+    pub fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
+        if from == into {
+            return Ok(None);
+        }
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let chat_sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
         let old_opt = tx
             .prepare_cached(&chat_sql)?
@@ -139,7 +136,7 @@ pub(super) fn merge_chat_atomic(
             "DELETE FROM deferred_chat_flags WHERE chat_id = ?1 OR chat_id = ?2",
             params![&from.0, &into.0],
         )?;
-        let filter = super::expiry::not_expired_sql("", store.query_now());
+        let filter = super::expiry::not_expired_sql("", self.query_now());
         let latest_sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE chat_id = ?1 AND {filter}
@@ -166,6 +163,7 @@ pub(super) fn merge_chat_atomic(
         super::chat_merge_aux::remap_user_in_group_messages_in_tx(tx, &from.0, &into.0)?;
         Ok(Some((merged, moved_any)))
     })
+    }
 }
 
 fn migrate_messages_and_metadata(

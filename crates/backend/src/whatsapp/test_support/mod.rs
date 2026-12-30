@@ -14,7 +14,11 @@ pub(crate) use whatsapp_rust::waproto::protobuf::MessageField;
 pub(crate) use crate::bridge::{self, AppBridge, BackendEvent, UiCommand};
 pub(crate) use crate::domain::*;
 pub(crate) use crate::storage::{
-    ChatStore, PendingMutation, Result, SqliteChatStore, StagedHistoryKey, StagedHistoryMeta,
+    PendingMutation,
+    Result,
+    SqliteChatStore,
+    StagedHistoryKey,
+    StagedHistoryMeta,
 };
 pub(crate) use crate::whatsapp::core::{ChatFlags, Core};
 pub(crate) use crate::whatsapp::{WorkerConfig, run_worker, spawn_worker};

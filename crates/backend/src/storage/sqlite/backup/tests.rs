@@ -2,7 +2,6 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::domain::ChatId;
-use crate::storage::ChatStore;
 use crate::storage::sqlite::SqliteChatStore;
 use crate::storage::sqlite::test_support::{SCHEMA_VERSION, chat};
 

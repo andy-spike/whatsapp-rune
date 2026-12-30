@@ -4,148 +4,170 @@ use rusqlite::{Connection, params};
 use crate::domain::{ChatId, ChatLabel, ChatSummary, MessageId};
 use crate::storage::Result;
 
-pub(super) fn set_chat_favorite(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    favorite: bool,
-) -> Result<bool> {
-    store.with_tx(|tx| {
-        if favorite {
-            tx.prepare_cached("INSERT OR IGNORE INTO favorite_chats (chat_id) VALUES (?1)")?
-                .execute([&chat.0])?;
-        } else {
-            tx.prepare_cached("DELETE FROM favorite_chats WHERE chat_id = ?1")?
-                .execute([&chat.0])?;
-        }
-        let changed = tx
-            .prepare_cached("UPDATE chats SET is_favorite = ?2 WHERE id = ?1")?
-            .execute(params![&chat.0, favorite])?;
-        Ok(changed > 0)
-    })
-}
-
-pub(super) fn replace_favorite_chats(store: &SqliteChatStore, chats: &[ChatId]) -> Result<()> {
-    store.with_tx(|tx| {
-        tx.execute("DELETE FROM favorite_chats", [])?;
-        tx.execute("UPDATE chats SET is_favorite = 0", [])?;
-        super::deferred_flags::clear_deferred_favorites_in_tx(tx)?;
-        let mut insert_fav =
-            tx.prepare_cached("INSERT OR IGNORE INTO favorite_chats (chat_id) VALUES (?1)")?;
-        let mut update_chat =
-            tx.prepare_cached("UPDATE chats SET is_favorite = 1 WHERE id = ?1")?;
-        for chat in chats {
-            insert_fav.execute([&chat.0])?;
-            update_chat.execute([&chat.0])?;
-        }
-        Ok(())
-    })
-}
-
-pub(super) fn list_favorite_chat_ids(store: &SqliteChatStore) -> Result<Vec<ChatId>> {
-    let conn = store.read_conn();
-    let mut stmt =
-        conn.prepare_cached("SELECT chat_id FROM favorite_chats ORDER BY chat_id ASC")?;
-    let rows = stmt.query_map([], |row| Ok(ChatId::new(row.get::<_, String>(0)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub(super) fn set_chat_locked(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    locked: bool,
-) -> Result<bool> {
-    store.update_chat_column("is_locked", chat, locked)
-}
-
-pub(super) fn list_labels(store: &SqliteChatStore) -> Result<Vec<ChatLabel>> {
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, name, color, order_index FROM labels
-         ORDER BY order_index ASC, id ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(ChatLabel {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            color: row.get(2)?,
-            order_index: row.get(3)?,
+impl SqliteChatStore {
+    pub fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool> {
+        self.with_tx(|tx| {
+            if favorite {
+                tx.prepare_cached("INSERT OR IGNORE INTO favorite_chats (chat_id) VALUES (?1)")?
+                    .execute([&chat.0])?;
+            } else {
+                tx.prepare_cached("DELETE FROM favorite_chats WHERE chat_id = ?1")?
+                    .execute([&chat.0])?;
+            }
+            let changed = tx
+                .prepare_cached("UPDATE chats SET is_favorite = ?2 WHERE id = ?1")?
+                .execute(params![&chat.0, favorite])?;
+            Ok(changed > 0)
         })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub(super) fn upsert_label(store: &SqliteChatStore, label: &ChatLabel) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT OR REPLACE INTO labels (id, name, color, order_index)
-             VALUES (?1, ?2, ?3, ?4)",
-        )?
-        .execute(params![
-            label.id,
-            label.name,
-            label.color,
-            label.order_index
-        ])?;
-    Ok(())
-}
-
-pub(super) fn delete_label(store: &SqliteChatStore, label_id: &str) -> Result<()> {
-    store.with_tx(|tx| {
-        tx.execute("DELETE FROM message_labels WHERE label_id = ?1", [label_id])?;
-        tx.execute("DELETE FROM chat_labels WHERE label_id = ?1", [label_id])?;
-        tx.execute("DELETE FROM labels WHERE id = ?1", [label_id])?;
-        Ok(())
-    })
-}
-
-pub(super) fn set_chat_label(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    label_id: &str,
-    labeled: bool,
-) -> Result<()> {
-    if labeled {
-        store
-            .conn()
-            .prepare_cached(
-                "INSERT OR IGNORE INTO chat_labels (chat_id, label_id) VALUES (?1, ?2)",
-            )?
-            .execute(params![&chat.0, label_id])?;
-    } else {
-        store
-            .conn()
-            .prepare_cached("DELETE FROM chat_labels WHERE chat_id = ?1 AND label_id = ?2")?
-            .execute(params![&chat.0, label_id])?;
     }
-    Ok(())
-}
 
-pub(super) fn set_message_label(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    label_id: &str,
-    labeled: bool,
-) -> Result<bool> {
-    let changed = if labeled {
-        store
-            .conn()
+    pub fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM favorite_chats", [])?;
+            tx.execute("UPDATE chats SET is_favorite = 0", [])?;
+            super::deferred_flags::clear_deferred_favorites_in_tx(tx)?;
+            let mut insert_fav =
+                tx.prepare_cached("INSERT OR IGNORE INTO favorite_chats (chat_id) VALUES (?1)")?;
+            let mut update_chat =
+                tx.prepare_cached("UPDATE chats SET is_favorite = 1 WHERE id = ?1")?;
+            for chat in chats {
+                insert_fav.execute([&chat.0])?;
+                update_chat.execute([&chat.0])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn list_favorite_chat_ids(&self) -> Result<Vec<ChatId>> {
+        let conn = self.read_conn();
+        let mut stmt =
+            conn.prepare_cached("SELECT chat_id FROM favorite_chats ORDER BY chat_id ASC")?;
+        let rows = stmt.query_map([], |row| Ok(ChatId::new(row.get::<_, String>(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool> {
+        self.update_chat_column("is_locked", chat, locked)
+    }
+
+    pub fn list_labels(&self) -> Result<Vec<ChatLabel>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, color, order_index FROM labels
+             ORDER BY order_index ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ChatLabel {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                color: row.get(2)?,
+                order_index: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn upsert_label(&self, label: &ChatLabel) -> Result<()> {
+        self.conn()
             .prepare_cached(
-                "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
-                 VALUES (?1, ?2, ?3)",
+                "INSERT OR REPLACE INTO labels (id, name, color, order_index)
+                 VALUES (?1, ?2, ?3, ?4)",
             )?
-            .execute(params![&chat.0, &id.0, label_id])?
-    } else {
-        store
-            .conn()
-            .prepare_cached(
-                "DELETE FROM message_labels
-                 WHERE chat_id = ?1 AND message_id = ?2 AND label_id = ?3",
-            )?
-            .execute(params![&chat.0, &id.0, label_id])?
-    };
-    Ok(changed > 0)
+            .execute(params![
+                label.id,
+                label.name,
+                label.color,
+                label.order_index
+            ])?;
+        Ok(())
+    }
+
+    pub fn delete_label(&self, label_id: &str) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM message_labels WHERE label_id = ?1", [label_id])?;
+            tx.execute("DELETE FROM chat_labels WHERE label_id = ?1", [label_id])?;
+            tx.execute("DELETE FROM labels WHERE id = ?1", [label_id])?;
+            Ok(())
+        })
+    }
+
+    pub fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()> {
+        if labeled {
+            self.conn()
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO chat_labels (chat_id, label_id) VALUES (?1, ?2)",
+                )?
+                .execute(params![&chat.0, label_id])?;
+        } else {
+            self.conn()
+                .prepare_cached("DELETE FROM chat_labels WHERE chat_id = ?1 AND label_id = ?2")?
+                .execute(params![&chat.0, label_id])?;
+        }
+        Ok(())
+    }
+
+    pub fn set_message_label(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        label_id: &str,
+        labeled: bool,
+    ) -> Result<bool> {
+        let changed = if labeled {
+            self.conn()
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
+                     VALUES (?1, ?2, ?3)",
+                )?
+                .execute(params![&chat.0, &id.0, label_id])?
+        } else {
+            self.conn()
+                .prepare_cached(
+                    "DELETE FROM message_labels
+                     WHERE chat_id = ?1 AND message_id = ?2 AND label_id = ?3",
+                )?
+                .execute(params![&chat.0, &id.0, label_id])?
+        };
+        Ok(changed > 0)
+    }
+
+    pub fn replace_labels_snapshot(
+        &self,
+        labels: &[ChatLabel],
+        memberships: &[(ChatId, String)],
+    ) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM chat_labels", [])?;
+            tx.execute("DELETE FROM labels", [])?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO labels (id, name, color, order_index)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                for label in labels {
+                    stmt.execute(params![
+                        label.id,
+                        label.name,
+                        label.color,
+                        label.order_index
+                    ])?;
+                }
+            }
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO chat_labels (chat_id, label_id) VALUES (?1, ?2)",
+                )?;
+                for (chat, label_id) in memberships {
+                    stmt.execute(params![&chat.0, label_id])?;
+                }
+            }
+            tx.execute(
+                "DELETE FROM message_labels WHERE label_id NOT IN (SELECT id FROM labels)",
+                [],
+            )?;
+            Ok(())
+        })
+    }
 }
 
 pub(super) fn attach_message_labels(
@@ -203,44 +225,6 @@ pub(super) fn attach_message_labels(
         }
     }
     Ok(())
-}
-
-pub(super) fn replace_labels_snapshot(
-    store: &SqliteChatStore,
-    labels: &[ChatLabel],
-    memberships: &[(ChatId, String)],
-) -> Result<()> {
-    store.with_tx(|tx| {
-        tx.execute("DELETE FROM chat_labels", [])?;
-        tx.execute("DELETE FROM labels", [])?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO labels (id, name, color, order_index)
-                 VALUES (?1, ?2, ?3, ?4)",
-            )?;
-            for label in labels {
-                stmt.execute(params![
-                    label.id,
-                    label.name,
-                    label.color,
-                    label.order_index
-                ])?;
-            }
-        }
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR IGNORE INTO chat_labels (chat_id, label_id) VALUES (?1, ?2)",
-            )?;
-            for (chat, label_id) in memberships {
-                stmt.execute(params![&chat.0, label_id])?;
-            }
-        }
-        tx.execute(
-            "DELETE FROM message_labels WHERE label_id NOT IN (SELECT id FROM labels)",
-            [],
-        )?;
-        Ok(())
-    })
 }
 
 pub(super) fn label_ids_for_chat(conn: &Connection, chat_id: &str) -> Result<Vec<String>> {

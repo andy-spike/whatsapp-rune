@@ -5,86 +5,52 @@ use super::sql::to_json;
 use crate::domain::{ChatDraft, ChatId, DraftEntry};
 use crate::storage::Result;
 
-pub(super) fn save_draft(store: &SqliteChatStore, chat: &ChatId, draft: &ChatDraft) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO drafts (chat_id, text, reply_json, mentions_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (chat_id) DO UPDATE SET
-                 text = excluded.text,
-                 reply_json = excluded.reply_json,
-                 mentions_json = excluded.mentions_json,
-                 updated_at = excluded.updated_at",
-        )?
-        .execute(params![
-            &chat.0,
-            &draft.text,
-            draft.reply.as_ref().map(to_json).transpose()?,
-            (!draft.mentions.is_empty())
-                .then(|| to_json(&draft.mentions))
-                .transpose()?,
-            draft.updated_at,
-        ])?;
-    Ok(())
-}
+impl SqliteChatStore {
+    pub fn save_draft(&self, chat: &ChatId, draft: &ChatDraft) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO drafts (chat_id, text, reply_json, mentions_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (chat_id) DO UPDATE SET
+                     text = excluded.text,
+                     reply_json = excluded.reply_json,
+                     mentions_json = excluded.mentions_json,
+                     updated_at = excluded.updated_at",
+            )?
+            .execute(params![
+                &chat.0,
+                &draft.text,
+                draft.reply.as_ref().map(to_json).transpose()?,
+                (!draft.mentions.is_empty())
+                    .then(|| to_json(&draft.mentions))
+                    .transpose()?,
+                draft.updated_at,
+            ])?;
+        Ok(())
+    }
 
-pub(super) fn delete_draft(store: &SqliteChatStore, chat: &ChatId) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached("DELETE FROM drafts WHERE chat_id = ?1")?
-        .execute([&chat.0])?;
-    Ok(changed > 0)
-}
+    pub fn delete_draft(&self, chat: &ChatId) -> Result<bool> {
+        let changed = self
+            .conn()
+            .prepare_cached("DELETE FROM drafts WHERE chat_id = ?1")?
+            .execute([&chat.0])?;
+        Ok(changed > 0)
+    }
 
-pub(super) fn get_draft(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<ChatDraft>> {
-    let conn = store.read_conn();
-    let now = store.query_now();
-    let stored: Option<(String, Option<String>, Option<String>, i64)> = conn
-        .prepare_cached(
-            "SELECT text, reply_json, mentions_json, updated_at FROM drafts WHERE chat_id = ?1",
-        )?
-        .query_row([&chat.0], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .optional()?;
-    let Some((text, reply_json, mentions_json, updated_at)) = stored else {
-        return Ok(None);
-    };
-    let mut draft = ChatDraft {
-        text,
-        reply: reply_json.as_deref().map(serde_json::from_str).transpose()?,
-        mentions: mentions_json
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default(),
-        updated_at,
-    };
-    super::message_query::hide_expired_draft_quote(&conn, chat, &mut draft, now)?;
-    Ok(Some(draft))
-}
-
-pub(super) fn list_drafts(store: &SqliteChatStore) -> Result<Vec<DraftEntry>> {
-    let conn = store.read_conn();
-    let now = store.query_now();
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id, text, reply_json, mentions_json, updated_at
-         FROM drafts ORDER BY updated_at DESC, chat_id ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, Option<String>>(3)?,
-            row.get::<_, i64>(4)?,
-        ))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (chat_id, text, reply_json, mentions_json, updated_at) = row?;
-        let chat_id = ChatId::new(chat_id);
+    pub fn get_draft(&self, chat: &ChatId) -> Result<Option<ChatDraft>> {
+        let conn = self.read_conn();
+        let now = self.query_now();
+        let stored: Option<(String, Option<String>, Option<String>, i64)> = conn
+            .prepare_cached(
+                "SELECT text, reply_json, mentions_json, updated_at FROM drafts WHERE chat_id = ?1",
+            )?
+            .query_row([&chat.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()?;
+        let Some((text, reply_json, mentions_json, updated_at)) = stored else {
+            return Ok(None);
+        };
         let mut draft = ChatDraft {
             text,
             reply: reply_json.as_deref().map(serde_json::from_str).transpose()?,
@@ -95,12 +61,47 @@ pub(super) fn list_drafts(store: &SqliteChatStore) -> Result<Vec<DraftEntry>> {
                 .unwrap_or_default(),
             updated_at,
         };
-        super::message_query::hide_expired_draft_quote(&conn, &chat_id, &mut draft, now)?;
-        if !draft.is_empty() {
-            out.push(DraftEntry { chat_id, draft });
-        }
+        super::message_query::hide_expired_draft_quote(&conn, chat, &mut draft, now)?;
+        Ok(Some(draft))
     }
-    Ok(out)
+
+    pub fn list_drafts(&self) -> Result<Vec<DraftEntry>> {
+        let conn = self.read_conn();
+        let now = self.query_now();
+        let mut stmt = conn.prepare_cached(
+            "SELECT chat_id, text, reply_json, mentions_json, updated_at
+             FROM drafts ORDER BY updated_at DESC, chat_id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (chat_id, text, reply_json, mentions_json, updated_at) = row?;
+            let chat_id = ChatId::new(chat_id);
+            let mut draft = ChatDraft {
+                text,
+                reply: reply_json.as_deref().map(serde_json::from_str).transpose()?,
+                mentions: mentions_json
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?
+                    .unwrap_or_default(),
+                updated_at,
+            };
+            super::message_query::hide_expired_draft_quote(&conn, &chat_id, &mut draft, now)?;
+            if !draft.is_empty() {
+                out.push(DraftEntry { chat_id, draft });
+            }
+        }
+        Ok(out)
+    }
 }
 
 pub(super) fn merge_drafts(

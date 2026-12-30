@@ -5,25 +5,21 @@ use super::super::sql::{from_json_opt, to_json};
 use crate::domain::{ChatId, MessageId};
 use crate::storage::{OfflineActionKind, OfflineMessageRange, OfflineQueueItem, Result};
 
-pub(in crate::storage::sqlite) fn enqueue_offline_action(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    kind: &OfflineActionKind,
-    created_at: i64,
-) -> Result<i64> {
-    enqueue_offline_action_with_range(store, chat, kind, None, created_at)
-}
+impl SqliteChatStore {
+    pub fn enqueue_offline_action(&self, chat: &ChatId, kind: &OfflineActionKind, created_at: i64) -> Result<i64> {
+        self.enqueue_offline_action_with_range(chat, kind, None, created_at)
+    }
 
-pub(in crate::storage::sqlite) fn enqueue_offline_action_with_range(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    kind: &OfflineActionKind,
-    message_range: Option<&OfflineMessageRange>,
-    created_at: i64,
-) -> Result<i64> {
-    let kind_json = to_json(kind)?;
-    let range_json = message_range.map(to_json).transpose()?;
-    store.with_tx(|tx| {
+    pub fn enqueue_offline_action_with_range(
+        &self,
+        chat: &ChatId,
+        kind: &OfflineActionKind,
+        message_range: Option<&OfflineMessageRange>,
+        created_at: i64,
+    ) -> Result<i64> {
+        let kind_json = to_json(kind)?;
+        let range_json = message_range.map(to_json).transpose()?;
+        self.with_tx(|tx| {
         match kind {
             OfflineActionKind::SendMessage {
                 message_id,
@@ -90,10 +86,8 @@ pub(in crate::storage::sqlite) fn enqueue_offline_action_with_range(
     })
 }
 
-pub(in crate::storage::sqlite) fn list_offline_actions(
-    store: &SqliteChatStore,
-) -> Result<Vec<OfflineQueueItem>> {
-    let conn = store.read_conn();
+    pub fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT id, chat_id, kind_json, attempts, created_at, last_error, message_range_json
          FROM offline_queue ORDER BY id ASC",
@@ -115,90 +109,72 @@ pub(in crate::storage::sqlite) fn list_offline_actions(
     Ok(out)
 }
 
-pub(in crate::storage::sqlite) fn delete_offline_action(
-    store: &SqliteChatStore,
-    id: i64,
-) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached("DELETE FROM offline_queue WHERE id = ?1")?
-        .execute([id])?;
-    Ok(changed > 0)
-}
+    pub fn delete_offline_action(&self, id: i64) -> Result<bool> {
+        let changed = self
+            .conn()
+            .prepare_cached("DELETE FROM offline_queue WHERE id = ?1")?
+            .execute([id])?;
+        Ok(changed > 0)
+    }
 
-pub(in crate::storage::sqlite) fn record_offline_action_attempt(
-    store: &SqliteChatStore,
-    id: i64,
-    error: &str,
-) -> Result<u32> {
-    Ok(store
-        .conn()
-        .prepare_cached(
-            "UPDATE offline_queue SET attempts = attempts + 1, last_error = ?2
-             WHERE id = ?1 RETURNING attempts",
-        )?
-        .query_row(params![id, error], |row| row.get::<_, u32>(0))
-        .optional()?
-        .unwrap_or(0))
-}
+    pub fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "UPDATE offline_queue SET attempts = attempts + 1, last_error = ?2
+                 WHERE id = ?1 RETURNING attempts",
+            )?
+            .query_row(params![id, error], |row| row.get::<_, u32>(0))
+            .optional()?
+            .unwrap_or(0))
+    }
 
-pub(in crate::storage::sqlite) fn delete_offline_send_for_message(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    message_id: &MessageId,
-) -> Result<usize> {
-    let deleted = store
-        .conn()
-        .prepare_cached(
-            "DELETE FROM offline_queue
-             WHERE chat_id = ?1
-               AND json_extract(kind_json, '$.SendMessage.message_id') = ?2",
-        )?
-        .execute([&chat.0, &message_id.0])?;
-    Ok(deleted)
-}
+    pub fn delete_offline_send_for_message(&self, chat: &ChatId, message_id: &MessageId) -> Result<usize> {
+        let deleted = self
+            .conn()
+            .prepare_cached(
+                "DELETE FROM offline_queue
+                 WHERE chat_id = ?1
+                   AND json_extract(kind_json, '$.SendMessage.message_id') = ?2",
+            )?
+            .execute([&chat.0, &message_id.0])?;
+        Ok(deleted)
+    }
 
-pub(in crate::storage::sqlite) fn has_queued_offline_send(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    message_id: &MessageId,
-) -> Result<bool> {
-    let exists: bool = store
-        .read_conn()
-        .prepare_cached(
-            "SELECT EXISTS(
-                 SELECT 1 FROM offline_queue
+    pub fn has_queued_offline_send(&self, chat: &ChatId, message_id: &MessageId) -> Result<bool> {
+        let exists: bool = self
+            .read_conn()
+            .prepare_cached(
+                "SELECT EXISTS(
+                     SELECT 1 FROM offline_queue
+                     WHERE chat_id = ?1
+                       AND json_extract(kind_json, '$.SendMessage.message_id') = ?2
+                 )",
+            )?
+            .query_row([&chat.0, &message_id.0], |row| row.get(0))?;
+        Ok(exists)
+    }
+
+    pub fn queued_offline_send_state(&self, chat: &ChatId, message_id: &MessageId) -> Result<Option<bool>> {
+        let kind_json: Option<String> = self
+            .read_conn()
+            .prepare_cached(
+                "SELECT kind_json FROM offline_queue
                  WHERE chat_id = ?1
                    AND json_extract(kind_json, '$.SendMessage.message_id') = ?2
-             )",
-        )?
-        .query_row([&chat.0, &message_id.0], |row| row.get(0))?;
-    Ok(exists)
-}
-
-pub(in crate::storage::sqlite) fn queued_offline_send_state(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    message_id: &MessageId,
-) -> Result<Option<bool>> {
-    let kind_json: Option<String> = store
-        .read_conn()
-        .prepare_cached(
-            "SELECT kind_json FROM offline_queue
-             WHERE chat_id = ?1
-               AND json_extract(kind_json, '$.SendMessage.message_id') = ?2
-             ORDER BY id ASC LIMIT 1",
-        )?
-        .query_row([&chat.0, &message_id.0], |row| row.get(0))
-        .optional()?;
-    let Some(kind_json) = kind_json else {
-        return Ok(None);
-    };
-    match serde_json::from_str::<OfflineActionKind>(&kind_json)? {
-        OfflineActionKind::SendMessage {
-            handed_to_socket, ..
-        } => Ok(Some(handed_to_socket)),
-        _ => Ok(None),
+                 ORDER BY id ASC LIMIT 1",
+            )?
+            .query_row([&chat.0, &message_id.0], |row| row.get(0))
+            .optional()?;
+        let Some(kind_json) = kind_json else {
+            return Ok(None);
+        };
+        match serde_json::from_str::<OfflineActionKind>(&kind_json)? {
+            OfflineActionKind::SendMessage {
+                handed_to_socket, ..
+            } => Ok(Some(handed_to_socket)),
+            _ => Ok(None),
+        }
     }
 }
 

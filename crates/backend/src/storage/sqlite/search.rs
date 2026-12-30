@@ -10,53 +10,49 @@ use crate::domain::{
 };
 use crate::storage::{Result, fts5_query};
 
-pub(super) fn search_messages(
-    store: &SqliteChatStore,
-    query: &str,
-    chat: Option<&ChatId>,
-    limit: usize,
-) -> Result<Vec<SearchHit>> {
-    let Some(expression) = fts5_query(&query.replace('\0', " ")) else {
-        return Ok(Vec::new());
-    };
-    let filter = not_expired_sql("m.", store.query_now());
-    let sql = format!(
-        "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
-                snippet(messages_fts, 2, char(1), char(2), '…', 12)
-         FROM messages_fts
-         JOIN messages m ON m.row_id = messages_fts.rowid
-         LEFT JOIN chats c ON c.id = m.chat_id
-         WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
-           AND (?2 IS NOT NULL OR COALESCE(c.is_locked, 0) = 0)
-           AND m.view_once = 0 AND {filter}
-         ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
-         LIMIT ?3"
-    );
-    query_rows(
-        &store.read_conn(),
-        &sql,
-        params![expression, chat.map(ChatId::as_str), sql_limit(limit)],
-        search_hit_from_row,
-    )
-}
-
-pub(super) fn search_messages_filtered(
-    store: &SqliteChatStore,
-    query: &str,
-    chat: Option<&ChatId>,
-    filter: Option<SearchMediaFilter>,
-    limit: usize,
-) -> Result<Vec<SearchHit>> {
-    if limit == 0 {
-        return Ok(Vec::new());
+impl SqliteChatStore {
+    pub fn search_messages(&self, query: &str, chat: Option<&ChatId>, limit: usize) -> Result<Vec<SearchHit>> {
+        let Some(expression) = fts5_query(&query.replace('\0', " ")) else {
+            return Ok(Vec::new());
+        };
+        let filter = not_expired_sql("m.", self.query_now());
+        let sql = format!(
+            "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
+                    snippet(messages_fts, 2, char(1), char(2), '…', 12)
+             FROM messages_fts
+             JOIN messages m ON m.row_id = messages_fts.rowid
+             LEFT JOIN chats c ON c.id = m.chat_id
+             WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
+               AND (?2 IS NOT NULL OR COALESCE(c.is_locked, 0) = 0)
+               AND m.view_once = 0 AND {filter}
+             ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
+             LIMIT ?3"
+        );
+        query_rows(
+            &self.read_conn(),
+            &sql,
+            params![expression, chat.map(ChatId::as_str), sql_limit(limit)],
+            search_hit_from_row,
+        )
     }
-    let Some(filter) = filter else {
-        return search_messages(store, query, chat, limit);
-    };
-    let conn = store.read_conn();
-    let trimmed = query.trim();
-    let predicate = media_filter_sql(filter);
-    let expiry = not_expired_sql("m.", store.query_now());
+
+    pub fn search_messages_filtered(
+        &self,
+        query: &str,
+        chat: Option<&ChatId>,
+        filter: Option<SearchMediaFilter>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(filter) = filter else {
+            return self.search_messages(query, chat, limit);
+        };
+        let conn = self.read_conn();
+        let trimmed = query.trim();
+        let predicate = media_filter_sql(filter);
+        let expiry = not_expired_sql("m.", self.query_now());
     if trimmed.is_empty() {
         let mut hits = Vec::new();
         let sql = if chat.is_some() {
@@ -146,6 +142,7 @@ pub(super) fn search_messages_filtered(
     }
     Ok(hits)
 }
+}
 
 fn media_filter_sql(filter: SearchMediaFilter) -> &'static str {
     match filter {
@@ -163,64 +160,58 @@ fn media_filter_sql(filter: SearchMediaFilter) -> &'static str {
     }
 }
 
-pub(super) fn list_starred_messages(
-    store: &SqliteChatStore,
-    chat: Option<&ChatId>,
-    limit: usize,
-) -> Result<Vec<MessageItem>> {
-    if limit == 0 {
-        return Ok(Vec::new());
+impl SqliteChatStore {
+    pub fn list_starred_messages(&self, chat: Option<&ChatId>, limit: usize) -> Result<Vec<MessageItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let now = self.query_now();
+        let filter = not_expired_sql("", now);
+        let conn = self.read_conn();
+        let mut messages = query_messages(
+            &conn,
+            &format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE starred = 1 AND deleted = 0 AND view_once = 0 AND (?1 IS NULL OR chat_id = ?1)
+                   AND (?1 IS NOT NULL OR NOT EXISTS (
+                       SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
+                   )) AND {filter}
+                 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
+            ),
+            params![chat.map(ChatId::as_str), sql_limit(limit)],
+        )?;
+        super::message_query::hide_expired_quotes(&conn, &mut messages, now)?;
+        Ok(messages)
     }
-    let now = store.query_now();
-    let filter = not_expired_sql("", now);
-    let conn = store.read_conn();
-    let mut messages = query_messages(
-        &conn,
-        &format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE starred = 1 AND deleted = 0 AND view_once = 0 AND (?1 IS NULL OR chat_id = ?1)
-               AND (?1 IS NOT NULL OR NOT EXISTS (
-                   SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
-               )) AND {filter}
-             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
-        ),
-        params![chat.map(ChatId::as_str), sql_limit(limit)],
-    )?;
-    super::message_query::hide_expired_quotes(&conn, &mut messages, now)?;
-    Ok(messages)
-}
 
-pub(super) fn list_labeled_messages(
-    store: &SqliteChatStore,
-    label_id: &str,
-    limit: usize,
-) -> Result<Vec<MessageItem>> {
-    if limit == 0 {
-        return Ok(Vec::new());
+    pub fn list_labeled_messages(&self, label_id: &str, limit: usize) -> Result<Vec<MessageItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let now = self.query_now();
+        let filter = not_expired_sql("", now);
+        let conn = self.read_conn();
+        let mut messages = query_messages(
+            &conn,
+            &format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE deleted = 0 AND view_once = 0 AND {filter}
+                   AND NOT EXISTS (
+                       SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM message_labels
+                       WHERE message_labels.chat_id = messages.chat_id
+                         AND message_labels.message_id = messages.id
+                         AND message_labels.label_id = ?1
+                   )
+                 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
+            ),
+            params![label_id, sql_limit(limit)],
+        )?;
+        super::message_query::hide_expired_quotes(&conn, &mut messages, now)?;
+        Ok(messages)
     }
-    let now = store.query_now();
-    let filter = not_expired_sql("", now);
-    let conn = store.read_conn();
-    let mut messages = query_messages(
-        &conn,
-        &format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE deleted = 0 AND view_once = 0 AND {filter}
-               AND NOT EXISTS (
-                   SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
-               )
-               AND EXISTS (
-                   SELECT 1 FROM message_labels
-                   WHERE message_labels.chat_id = messages.chat_id
-                     AND message_labels.message_id = messages.id
-                     AND message_labels.label_id = ?1
-               )
-             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
-        ),
-        params![label_id, sql_limit(limit)],
-    )?;
-    super::message_query::hide_expired_quotes(&conn, &mut messages, now)?;
-    Ok(messages)
 }
 
 pub(super) fn plain_snippet(kind: &MessageKind) -> String {

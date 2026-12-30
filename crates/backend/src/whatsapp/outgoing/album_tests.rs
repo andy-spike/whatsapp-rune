@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::{ChatStore as _, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use async_trait::async_trait;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -7,70 +7,69 @@ use super::super::sql::to_json;
 use crate::domain::{AppSettings, ChatId, MessageId, MessageKind, QuotedMessage};
 use crate::storage::{Result, WipeFlags};
 
-pub(in crate::storage::sqlite) fn get_wipe_state(store: &SqliteChatStore) -> Result<(bool, bool)> {
-    let flags = get_wipe_flags(store)?;
-    Ok((flags.wipe_media, flags.wipe_session))
-}
+impl SqliteChatStore {
+    pub fn get_wipe_state(&self) -> Result<(bool, bool)> {
+        let flags = self.get_wipe_flags()?;
+        Ok((flags.wipe_media, flags.wipe_session))
+    }
 
-pub(in crate::storage::sqlite) fn begin_logout_wipe(store: &SqliteChatStore) -> Result<()> {
-    store.conn().execute(
-        "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 1, 1, 1)
-         ON CONFLICT (id) DO UPDATE SET wipe_db = 1, wipe_session = 1, wipe_pending = 1",
-        [],
-    )?;
-    Ok(())
-}
-
-pub(in crate::storage::sqlite) fn get_wipe_flags(store: &SqliteChatStore) -> Result<WipeFlags> {
-    Ok(store
-        .read_conn()
-        .query_row(
-            "SELECT wipe_db, wipe_session, wipe_pending FROM account_meta WHERE id = 1",
-            [],
-            |row| {
-                Ok(WipeFlags {
-                    wipe_db: row.get::<_, bool>(0)?,
-                    wipe_session: row.get::<_, bool>(1)?,
-                    wipe_media: row.get::<_, bool>(2)?,
-                })
-            },
-        )
-        .optional()?
-        .unwrap_or_default())
-}
-
-pub(in crate::storage::sqlite) fn clear_wipe_session(store: &SqliteChatStore) -> Result<()> {
-    store.conn().execute(
-        "INSERT INTO account_meta (id, wipe_session) VALUES (1, 0)
-         ON CONFLICT (id) DO UPDATE SET wipe_session = 0",
-        [],
-    )?;
-    Ok(())
-}
-
-pub(in crate::storage::sqlite) fn clear_wipe_media(store: &SqliteChatStore) -> Result<()> {
-    store.conn().execute(
-        "INSERT INTO account_meta (id, wipe_pending) VALUES (1, 0)
-         ON CONFLICT (id) DO UPDATE SET wipe_pending = 0",
-        [],
-    )?;
-    Ok(())
-}
-
-pub(in crate::storage::sqlite) fn set_wipe_pending(
-    store: &SqliteChatStore,
-    pending: bool,
-) -> Result<()> {
-    if pending {
-        super::super::pending_queues::set_wipe_pending(store, true)?;
-    } else {
-        store.conn().execute(
-            "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 0, 0, 0)
-             ON CONFLICT (id) DO UPDATE SET wipe_db = 0, wipe_session = 0, wipe_pending = 0",
+    pub fn begin_logout_wipe(&self) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 1, 1, 1)
+             ON CONFLICT (id) DO UPDATE SET wipe_db = 1, wipe_session = 1, wipe_pending = 1",
             [],
         )?;
+        Ok(())
     }
-    Ok(())
+
+    pub fn get_wipe_flags(&self) -> Result<WipeFlags> {
+        Ok(self
+            .read_conn()
+            .query_row(
+                "SELECT wipe_db, wipe_session, wipe_pending FROM account_meta WHERE id = 1",
+                [],
+                |row| {
+                    Ok(WipeFlags {
+                        wipe_db: row.get::<_, bool>(0)?,
+                        wipe_session: row.get::<_, bool>(1)?,
+                        wipe_media: row.get::<_, bool>(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn clear_wipe_session(&self) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO account_meta (id, wipe_session) VALUES (1, 0)
+             ON CONFLICT (id) DO UPDATE SET wipe_session = 0",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_wipe_media(&self) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO account_meta (id, wipe_pending) VALUES (1, 0)
+             ON CONFLICT (id) DO UPDATE SET wipe_pending = 0",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_wipe_pending(&self, pending: bool) -> Result<()> {
+        if pending {
+            super::super::pending_queues::set_wipe_pending(self, true)?;
+        } else {
+            self.conn().execute(
+                "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 0, 0, 0)
+                 ON CONFLICT (id) DO UPDATE SET wipe_db = 0, wipe_session = 0, wipe_pending = 0",
+                [],
+            )?;
+        }
+        Ok(())
+    }
 }
 
 pub(in crate::storage::sqlite) fn view_once_stub_preview(kind_json: &str) -> &'static str {
@@ -380,106 +379,88 @@ pub(in crate::storage::sqlite) fn sanitize_settings_in_tx(tx: &Transaction<'_>) 
     Ok(())
 }
 
-pub(in crate::storage::sqlite) fn get_chat_history_cutoff(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<Option<(i64, i64)>> {
-    Ok(store
-        .read_conn()
-        .prepare_cached(
-            "SELECT cleared_before, deleted_at FROM chat_history_cutoffs WHERE chat_id = ?1",
-        )?
-        .query_row([&chat.0], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?)
-}
-
-pub(in crate::storage::sqlite) fn set_chat_cleared_before(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    ts: i64,
-) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO chat_history_cutoffs (chat_id, cleared_before, deleted_at)
-             VALUES (?1, ?2, 0)
-             ON CONFLICT (chat_id) DO UPDATE SET
-                 cleared_before = MAX(chat_history_cutoffs.cleared_before, excluded.cleared_before)",
-        )?
-        .execute(params![&chat.0, ts])?;
-    Ok(())
-}
-
-pub(in crate::storage::sqlite) fn set_chat_deleted_at(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    ts: i64,
-) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO chat_history_cutoffs (chat_id, cleared_before, deleted_at)
-             VALUES (?1, 0, ?2)
-             ON CONFLICT (chat_id) DO UPDATE SET
-                 deleted_at = MAX(chat_history_cutoffs.deleted_at, excluded.deleted_at)",
-        )?
-        .execute(params![&chat.0, ts])?;
-    Ok(())
-}
-
-pub(in crate::storage::sqlite) fn is_message_deleted_tombstone(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<bool> {
-    Ok(store
-        .read_conn()
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2)",
-        )?
-        .query_row([&chat.0, &id.0], |row| row.get(0))?)
-}
-
-pub(in crate::storage::sqlite) fn strip_raw_message_quote(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<bool> {
-    store.with_tx(|tx| {
-        let raw: Option<Vec<u8>> = tx
+impl SqliteChatStore {
+    pub fn get_chat_history_cutoff(&self, chat: &ChatId) -> Result<Option<(i64, i64)>> {
+        Ok(self
+            .read_conn()
             .prepare_cached(
-                "SELECT raw_proto FROM messages
-                 WHERE chat_id = ?1 AND id = ?2 AND raw_proto IS NOT NULL",
+                "SELECT cleared_before, deleted_at FROM chat_history_cutoffs WHERE chat_id = ?1",
             )?
-            .query_row([&chat.0, &id.0], |row| row.get(0))
-            .optional()?;
-        let Some(raw) = raw else {
-            return Ok(false);
-        };
-        match scrub_quoted_message_from_raw_proto(&raw) {
-            RawQuoteScrub::Unchanged => Ok(false),
-            RawQuoteScrub::Scrubbed(bytes) => {
-                tx.prepare_cached("UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2")?
-                    .execute(params![&chat.0, &id.0, bytes])?;
-                Ok(true)
-            }
-            RawQuoteScrub::Undecodable => {
-                tx.prepare_cached("UPDATE messages SET raw_proto = NULL WHERE chat_id = ?1 AND id = ?2")?
-                    .execute(params![&chat.0, &id.0])?;
-                Ok(true)
-            }
-        }
-    })
-}
+            .query_row([&chat.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?)
+    }
 
-pub(in crate::storage::sqlite) fn list_deleted_tombstones(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<std::collections::HashSet<MessageId>> {
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT message_id FROM deleted_message_tombstones WHERE chat_id = ?1",
-    )?;
-    let rows = stmt.query_map([&chat.0], |row| Ok(MessageId(row.get(0)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    pub fn set_chat_cleared_before(&self, chat: &ChatId, ts: i64) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO chat_history_cutoffs (chat_id, cleared_before, deleted_at)
+                 VALUES (?1, ?2, 0)
+                 ON CONFLICT (chat_id) DO UPDATE SET
+                     cleared_before = MAX(chat_history_cutoffs.cleared_before, excluded.cleared_before)",
+            )?
+            .execute(params![&chat.0, ts])?;
+        Ok(())
+    }
+
+    pub fn set_chat_deleted_at(&self, chat: &ChatId, ts: i64) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO chat_history_cutoffs (chat_id, cleared_before, deleted_at)
+                 VALUES (?1, 0, ?2)
+                 ON CONFLICT (chat_id) DO UPDATE SET
+                     deleted_at = MAX(chat_history_cutoffs.deleted_at, excluded.deleted_at)",
+            )?
+            .execute(params![&chat.0, ts])?;
+        Ok(())
+    }
+
+    pub fn is_message_deleted_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        Ok(self
+            .read_conn()
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2)",
+            )?
+            .query_row([&chat.0, &id.0], |row| row.get(0))?)
+    }
+
+    pub fn has_deleted_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.is_message_deleted_tombstone(chat, id)
+    }
+
+    pub fn strip_raw_message_quote(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.with_tx(|tx| {
+            let raw: Option<Vec<u8>> = tx
+                .prepare_cached(
+                    "SELECT raw_proto FROM messages
+                     WHERE chat_id = ?1 AND id = ?2 AND raw_proto IS NOT NULL",
+                )?
+                .query_row([&chat.0, &id.0], |row| row.get(0))
+                .optional()?;
+            let Some(raw) = raw else {
+                return Ok(false);
+            };
+            match scrub_quoted_message_from_raw_proto(&raw) {
+                RawQuoteScrub::Unchanged => Ok(false),
+                RawQuoteScrub::Scrubbed(bytes) => {
+                    tx.prepare_cached("UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2")?
+                        .execute(params![&chat.0, &id.0, bytes])?;
+                    Ok(true)
+                }
+                RawQuoteScrub::Undecodable => {
+                    tx.prepare_cached("UPDATE messages SET raw_proto = NULL WHERE chat_id = ?1 AND id = ?2")?
+                        .execute(params![&chat.0, &id.0])?;
+                    Ok(true)
+                }
+            }
+        })
+    }
+
+    pub fn list_deleted_tombstones(&self, chat: &ChatId) -> Result<std::collections::HashSet<MessageId>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT message_id FROM deleted_message_tombstones WHERE chat_id = ?1",
+        )?;
+        let rows = stmt.query_map([&chat.0], |row| Ok(MessageId(row.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }

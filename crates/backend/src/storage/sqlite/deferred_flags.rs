@@ -5,88 +5,76 @@ use super::sql::to_json;
 use crate::domain::ChatId;
 use crate::storage::{Result, StoredChatFlags};
 
-pub(super) fn save_deferred_chat_flags(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    flags: &StoredChatFlags,
-) -> Result<()> {
-    if flags.is_empty() {
-        return Ok(());
+impl SqliteChatStore {
+    pub fn save_deferred_chat_flags(&self, chat: &ChatId, flags: &StoredChatFlags) -> Result<()> {
+        if flags.is_empty() {
+            return Ok(());
+        }
+        self.with_tx(|tx| {
+            let existing: Option<String> = tx
+                .prepare_cached("SELECT flags_json FROM deferred_chat_flags WHERE chat_id = ?1")?
+                .query_row([&chat.0], |row| row.get(0))
+                .optional()?;
+            let merged = match existing {
+                Some(json) => {
+                    let mut current: StoredChatFlags = serde_json::from_str(&json)?;
+                    current.merge_with(*flags);
+                    current
+                }
+                None => *flags,
+            };
+            tx.execute(
+                "INSERT INTO deferred_chat_flags (chat_id, flags_json) VALUES (?1, ?2)
+                 ON CONFLICT (chat_id) DO UPDATE SET flags_json = excluded.flags_json",
+                params![&chat.0, to_json(&merged)?],
+            )?;
+            Ok(())
+        })
     }
-    store.with_tx(|tx| {
-        let existing: Option<String> = tx
+
+    pub fn take_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> {
+        self.with_tx(|tx| {
+            let existing: Option<String> = tx
+                .prepare_cached("SELECT flags_json FROM deferred_chat_flags WHERE chat_id = ?1")?
+                .query_row([&chat.0], |row| row.get(0))
+                .optional()?;
+            let Some(json) = existing else {
+                return Ok(None);
+            };
+            tx.execute(
+                "DELETE FROM deferred_chat_flags WHERE chat_id = ?1",
+                [&chat.0],
+            )?;
+            Ok(Some(serde_json::from_str(&json)?))
+        })
+    }
+
+    pub fn get_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> {
+        let existing: Option<String> = self
+            .read_conn()
             .prepare_cached("SELECT flags_json FROM deferred_chat_flags WHERE chat_id = ?1")?
             .query_row([&chat.0], |row| row.get(0))
             .optional()?;
-        let merged = match existing {
-            Some(json) => {
-                let mut current: StoredChatFlags = serde_json::from_str(&json)?;
-                current.merge_with(*flags);
-                current
-            }
-            None => *flags,
-        };
-        tx.execute(
-            "INSERT INTO deferred_chat_flags (chat_id, flags_json) VALUES (?1, ?2)
-             ON CONFLICT (chat_id) DO UPDATE SET flags_json = excluded.flags_json",
-            params![&chat.0, to_json(&merged)?],
-        )?;
+        existing
+            .map(|json| serde_json::from_str(&json).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn upsert_chat_clearing_deferred(&self, chat: &crate::domain::ChatSummary) -> Result<()> {
+        self.with_tx(|tx| {
+            super::chats::write_chat(tx, chat)?;
+            tx.prepare_cached("DELETE FROM deferred_chat_flags WHERE chat_id = ?1")?
+                .execute([&chat.id.0])?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_deferred_chat_flags(&self, chat: &ChatId) -> Result<()> {
+        self.conn()
+            .prepare_cached("DELETE FROM deferred_chat_flags WHERE chat_id = ?1")?
+            .execute([&chat.0])?;
         Ok(())
-    })
-}
-
-pub(super) fn take_deferred_chat_flags(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<Option<StoredChatFlags>> {
-    store.with_tx(|tx| {
-        let existing: Option<String> = tx
-            .prepare_cached("SELECT flags_json FROM deferred_chat_flags WHERE chat_id = ?1")?
-            .query_row([&chat.0], |row| row.get(0))
-            .optional()?;
-        let Some(json) = existing else {
-            return Ok(None);
-        };
-        tx.execute(
-            "DELETE FROM deferred_chat_flags WHERE chat_id = ?1",
-            [&chat.0],
-        )?;
-        Ok(Some(serde_json::from_str(&json)?))
-    })
-}
-
-pub(super) fn get_deferred_chat_flags(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<Option<StoredChatFlags>> {
-    let existing: Option<String> = store
-        .read_conn()
-        .prepare_cached("SELECT flags_json FROM deferred_chat_flags WHERE chat_id = ?1")?
-        .query_row([&chat.0], |row| row.get(0))
-        .optional()?;
-    existing
-        .map(|json| serde_json::from_str(&json).map_err(Into::into))
-        .transpose()
-}
-
-pub(super) fn upsert_chat_clearing_deferred(
-    store: &SqliteChatStore,
-    chat: &crate::domain::ChatSummary,
-) -> Result<()> {
-    store.with_tx(|tx| {
-        super::chats::write_chat(tx, chat)?;
-        tx.prepare_cached("DELETE FROM deferred_chat_flags WHERE chat_id = ?1")?
-            .execute([&chat.id.0])?;
-        Ok(())
-    })
-}
-
-pub(super) fn delete_deferred_chat_flags(store: &SqliteChatStore, chat: &ChatId) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached("DELETE FROM deferred_chat_flags WHERE chat_id = ?1")?
-        .execute([&chat.0])?;
-    Ok(())
+    }
 }
 
 pub(super) fn clear_deferred_favorites_in_tx(tx: &Transaction<'_>) -> Result<()> {

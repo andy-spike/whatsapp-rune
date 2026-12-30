@@ -2,7 +2,7 @@ use super::*;
 use crate::bridge;
 use crate::domain::{MessageId, MessageItem, MessageKind, ReceiptState, UserId};
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::actions;
 use crate::whatsapp::test_support::*;
 use std::sync::Arc;

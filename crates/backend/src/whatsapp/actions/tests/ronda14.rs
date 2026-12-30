@@ -5,7 +5,7 @@ use crate::domain::{
     MessageKind, QuotedMessage, ReceiptState, UserId,
 };
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, OfflineActionKind, SqliteChatStore};
+use crate::storage::{OfflineActionKind, SqliteChatStore};
 use crate::whatsapp::actions;
 use crate::whatsapp::actions::offline::{
     OfflineExecResult, flush_offline_queue_with, parse_mark_played_target,

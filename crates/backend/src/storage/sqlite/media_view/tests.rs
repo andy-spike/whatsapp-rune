@@ -2,7 +2,6 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::domain::*;
-use crate::storage::ChatStore;
 use crate::storage::sqlite::SqliteChatStore;
 use crate::storage::sqlite::schema::{CHAT_COLUMNS, MESSAGE_COLUMNS};
 use crate::storage::sqlite::test_support::*;

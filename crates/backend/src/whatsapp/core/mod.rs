@@ -15,7 +15,7 @@ use crate::domain::{
     PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 use crate::media::StickerCatalog;
-use crate::storage::{AccountOwner, ChatStore, CommentCatalog, StorageError};
+use crate::storage::{AccountOwner, CommentCatalog, SqliteChatStore, StorageError};
 
 const RECENT_JOIN_LIMIT: usize = 3;
 
@@ -366,7 +366,7 @@ impl EphemeralState {
 }
 
 pub struct Core {
-    pub store: Arc<dyn ChatStore>,
+    pub store: Arc<SqliteChatStore>,
     pub sink: EventSink,
     pub media_dir: PathBuf,
     pub cache_dir: PathBuf,
@@ -415,7 +415,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Core {
-    pub fn new(store: Arc<dyn ChatStore>, sink: EventSink, media_cache_dir: PathBuf) -> Self {
+    pub fn new(store: Arc<SqliteChatStore>, sink: EventSink, media_cache_dir: PathBuf) -> Self {
         let (settings, settings_load_error) = match store.load_settings() {
             Ok(settings) => (settings, None),
             Err(error) => {

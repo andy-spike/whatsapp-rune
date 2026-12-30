@@ -11,7 +11,7 @@ use crate::domain::*;
 use crate::storage::sqlite::SqliteChatStore;
 use crate::storage::sqlite::migrations::steps_v50::migrate_v49_to_v50;
 use crate::storage::sqlite::test_support::*;
-use crate::storage::{ChatStore, IncomingScheduledEnvelope, PendingScheduledReveal};
+use crate::storage::{IncomingScheduledEnvelope, PendingScheduledReveal};
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -68,7 +68,7 @@ fn reveal(chat_id: Option<&str>, rk: &str, key_byte: u8, created_at: i64) -> Pen
     }
 }
 
-fn assert_scheduled_key_isolation(store: &dyn ChatStore) {
+fn assert_scheduled_key_isolation(store: &SqliteChatStore) {
     let c1 = ChatId::new("c1@s.whatsapp.net");
     let c2 = ChatId::new("c2@s.whatsapp.net");
     let e1 = env(&c1.0, "shared-rk", "m1", "ana@s.whatsapp.net", 1, 10);

@@ -5,13 +5,11 @@ use super::sql::to_json;
 use crate::domain::{ChatId, MessageId, UserId};
 use crate::storage::{PendingMutation, PendingMutationKind, Result};
 
-pub(super) fn save_pending_mutation(
-    store: &SqliteChatStore,
-    mutation: &PendingMutation,
-) -> Result<()> {
-    let kind_json = to_json(&mutation.kind)?;
-    let created_at = store.query_now();
-    store.with_tx(|tx| {
+impl SqliteChatStore {
+    pub fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
+        let kind_json = to_json(&mutation.kind)?;
+        let created_at = self.query_now();
+        self.with_tx(|tx| {
         let latest: Option<String> = tx
             .prepare_cached(
                 "SELECT kind_json FROM pending_mutations
@@ -50,12 +48,12 @@ pub(super) fn save_pending_mutation(
     })
 }
 
-pub(super) fn list_pending_mutations(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    target: &MessageId,
-) -> Result<Vec<(i64, PendingMutation)>> {
-    let conn = store.read_conn();
+    pub fn list_pending_mutations(
+        &self,
+        chat: &ChatId,
+        target: &MessageId,
+    ) -> Result<Vec<(i64, PendingMutation)>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT seq, author_id, from_me, timestamp, kind_json FROM pending_mutations
          WHERE chat_id = ?1 AND target_id = ?2
@@ -88,14 +86,11 @@ pub(super) fn list_pending_mutations(
     Ok(mutations)
 }
 
-pub(super) fn delete_pending_mutations_by_seq(
-    store: &SqliteChatStore,
-    seqs: &[i64],
-) -> Result<usize> {
-    if seqs.is_empty() {
-        return Ok(0);
-    }
-    store.with_tx(|tx| {
+    pub fn delete_pending_mutations_by_seq(&self, seqs: &[i64]) -> Result<usize> {
+        if seqs.is_empty() {
+            return Ok(0);
+        }
+        self.with_tx(|tx| {
         let mut deleted = 0usize;
         for chunk in seqs.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
@@ -106,12 +101,12 @@ pub(super) fn delete_pending_mutations_by_seq(
     })
 }
 
-pub(super) fn take_pending_mutations(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    target: &MessageId,
-) -> Result<Vec<PendingMutation>> {
-    store.with_tx(|tx| {
+    pub fn take_pending_mutations(
+        &self,
+        chat: &ChatId,
+        target: &MessageId,
+    ) -> Result<Vec<PendingMutation>> {
+        self.with_tx(|tx| {
         let mutations = {
             let mut stmt = tx.prepare_cached(
                 "SELECT author_id, from_me, timestamp, kind_json FROM pending_mutations
@@ -148,11 +143,8 @@ pub(super) fn take_pending_mutations(
     })
 }
 
-pub(super) fn prune_pending_mutations_before(
-    store: &SqliteChatStore,
-    cutoff_ts: i64,
-) -> Result<usize> {
-    let deleted = store.conn().execute(
+    pub fn prune_pending_mutations_before(&self, cutoff_ts: i64) -> Result<usize> {
+        let deleted = self.conn().execute(
         "DELETE FROM pending_mutations
          WHERE (CASE WHEN created_at > 0 THEN created_at ELSE timestamp END) > 0
            AND (CASE WHEN created_at > 0 THEN created_at ELSE timestamp END) < ?1",
@@ -161,10 +153,8 @@ pub(super) fn prune_pending_mutations_before(
     Ok(deleted)
 }
 
-pub(super) fn list_pending_mutation_targets_for_existing_messages(
-    store: &SqliteChatStore,
-) -> Result<Vec<(ChatId, MessageId)>> {
-    let conn = store.read_conn();
+    pub fn list_pending_mutation_targets_for_existing_messages(&self) -> Result<Vec<(ChatId, MessageId)>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT DISTINCT pm.chat_id, pm.target_id
          FROM pending_mutations pm
@@ -179,6 +169,7 @@ pub(super) fn list_pending_mutation_targets_for_existing_messages(
         ))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
 }
 
 #[cfg(test)]

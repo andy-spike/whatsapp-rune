@@ -5,7 +5,7 @@ use crate::domain::{
     PollOption, QuotedMessage, ReceiptState, STATUS_TTL_SECS, StatusContent, StatusItem, UserId,
 };
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, OfflineActionKind, SqliteChatStore};
+use crate::storage::{OfflineActionKind, SqliteChatStore};
 use crate::whatsapp::outgoing::{self, DeliveryPhase};
 use crate::whatsapp::test_support::*;
 use std::path::PathBuf;

@@ -12,23 +12,13 @@ use crate::storage::Result;
 
 const GALLERY_FILTER_SQL: &str = "(m.kind_json LIKE '{\"Image\"%' OR m.kind_json LIKE '{\"Video\"%' OR m.kind_json LIKE '{\"Document\"%' OR m.link_preview_json IS NOT NULL OR m.kind_json LIKE '%.%') AND m.view_once = 0";
 
-pub(super) fn set_reaction(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    reaction: &Reaction,
-) -> Result<bool> {
-    set_reaction_at(store, chat, id, reaction, 0)
-}
+impl SqliteChatStore {
+    pub fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
+        self.set_reaction_at(chat, id, reaction, 0)
+    }
 
-pub(super) fn set_reaction_at(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    reaction: &Reaction,
-    ts: i64,
-) -> Result<bool> {
-    store.with_tx(|tx| {
+    pub fn set_reaction_at(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction, ts: i64) -> Result<bool> {
+        self.with_tx(|tx| {
         let exists = tx
             .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
             .exists([&chat.0, &id.0])?;
@@ -71,22 +61,13 @@ pub(super) fn set_reaction_at(
     })
 }
 
-pub(super) fn set_starred(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    starred: bool,
-) -> Result<bool> {
-    store.update_message_column("starred", chat, id, starred)
-}
+    pub fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
+        self.update_message_column("starred", chat, id, starred)
+    }
 
-pub(super) fn set_message_kept(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    kept: bool,
-) -> Result<bool> {
-    store.update_message_column("kept", chat, id, kept)
+    pub fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
+        self.update_message_column("kept", chat, id, kept)
+    }
 }
 
 type ViewOnceRow = (i64, String, Option<String>, Option<String>, Option<String>);
@@ -157,13 +138,10 @@ const OPEN_VIEW_ONCE_SQL: &str = "UPDATE messages
          link_preview_json = NULL
      WHERE row_id = ?1";
 
-pub(super) fn mark_view_once_opened_collecting_quotes(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+impl SqliteChatStore {
+    pub fn mark_view_once_opened_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let row: Option<(i64, String, Option<String>, Option<String>)> = tx
             .prepare_cached(
                 "SELECT row_id, kind_json, media_thumbnail_path, link_preview_json
@@ -189,26 +167,22 @@ pub(super) fn mark_view_once_opened_collecting_quotes(
     })
 }
 
-pub(super) fn mark_view_once_opened(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
-    mark_view_once_opened_collecting_quotes(store, chat, id).map(|(changed, _)| changed)
-}
+    pub fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.mark_view_once_opened_collecting_quotes(chat, id).map(|(changed, _)| changed)
+    }
 
-pub(super) fn scrub_view_once_media_collecting_quotes(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
-    let now = store.query_now();
-    store.with_tx(|tx| scrub_view_once_in_tx(tx, chat, id, now))
-}
+    pub fn scrub_view_once_media_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let now = self.query_now();
+        self.with_tx(|tx| scrub_view_once_in_tx(tx, chat, id, now))
+    }
 
-pub(super) fn scrub_view_once_media(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
-    scrub_view_once_media_collecting_quotes(store, chat, id).map(|(changed, _)| changed)
-}
+    pub fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.scrub_view_once_media_collecting_quotes(chat, id).map(|(changed, _)| changed)
+    }
 
-pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result<usize> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn scrub_opened_view_once_messages(&self) -> Result<usize> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         type ScrubVoRow = (i64, String, String, String, Option<String>, Option<String>, Option<String>);
         let rows: Vec<ScrubVoRow> = {
             let mut stmt = tx.prepare_cached(
@@ -253,133 +227,98 @@ pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result
     })
 }
 
-pub(super) fn set_raw_message(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    raw: &[u8],
-) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached(
-            "UPDATE messages SET raw_proto = ?3
-             WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
-        )?
-        .execute(params![chat.0, id.0, raw])?;
-    Ok(changed > 0)
-}
-
-pub(super) fn get_raw_message(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<Option<Vec<u8>>> {
-    let raw: Option<Option<Vec<u8>>> = store
-        .read_conn()
-        .prepare_cached("SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2")?
-        .query_row([&chat.0, &id.0], |row| row.get(0))
-        .optional()?;
-    Ok(raw.flatten())
-}
-
-pub(super) fn set_message_secret(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    secret: &[u8],
-) -> Result<bool> {
-    let changed = store.conn().execute(
-        "INSERT INTO message_secrets (chat_id, message_id, secret) VALUES (?1, ?2, ?3)
-         ON CONFLICT (chat_id, message_id) DO UPDATE SET secret = excluded.secret",
-        params![&chat.0, &id.0, secret],
-    )?;
-    Ok(changed > 0)
-}
-
-pub(super) fn get_message_secret(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<Option<Vec<u8>>> {
-    let secret: Option<Vec<u8>> = store
-        .read_conn()
-        .prepare_cached(
-            "SELECT secret FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
-        )?
-        .query_row([&chat.0, &id.0], |row| row.get(0))
-        .optional()?;
-    Ok(secret)
-}
-
-pub(super) fn upsert_lid_pn(store: &SqliteChatStore, lid: &str, pn: &str) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
-             ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
-        )?
-        .execute(params![lid, pn])?;
-    Ok(())
-}
-
-pub(super) fn upsert_lid_pn_batch(
-    store: &SqliteChatStore,
-    pairs: &[(String, String)],
-) -> Result<()> {
-    if pairs.is_empty() {
-        return Ok(());
+    pub fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
+        let changed = self
+            .conn()
+            .prepare_cached(
+                "UPDATE messages SET raw_proto = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
+            )?
+            .execute(params![chat.0, id.0, raw])?;
+        Ok(changed > 0)
     }
-    store.with_tx(|tx| {
-        let mut stmt = tx.prepare_cached(
-            "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
-             ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
+
+    pub fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        let raw: Option<Option<Vec<u8>>> = self
+            .read_conn()
+            .prepare_cached("SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2")?
+            .query_row([&chat.0, &id.0], |row| row.get(0))
+            .optional()?;
+        Ok(raw.flatten())
+    }
+
+    pub fn set_message_secret(&self, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool> {
+        let changed = self.conn().execute(
+            "INSERT INTO message_secrets (chat_id, message_id, secret) VALUES (?1, ?2, ?3)
+             ON CONFLICT (chat_id, message_id) DO UPDATE SET secret = excluded.secret",
+            params![&chat.0, &id.0, secret],
         )?;
-        for (lid, pn) in pairs {
-            stmt.execute(params![lid, pn])?;
-        }
-        Ok(())
-    })
-}
-
-pub(super) fn load_lid_pn_map(store: &SqliteChatStore) -> Result<Vec<(String, String)>> {
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached("SELECT lid, pn FROM lid_pn_map")?;
-    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub(super) fn set_wire_sender(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    sender: &str,
-) -> Result<bool> {
-    store.update_message_column("wire_sender", chat, id, sender)
-}
-
-pub(super) fn get_wire_sender(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<Option<String>> {
-    let sender: Option<Option<String>> = store
-        .read_conn()
-        .prepare_cached("SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2")?
-        .query_row([&chat.0, &id.0], |row| row.get(0))
-        .optional()?;
-    Ok(sender.flatten())
-}
-
-pub(super) fn list_chat_gallery(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    limit: usize,
-) -> Result<Vec<MessageItem>> {
-    if limit == 0 {
-        return Ok(Vec::new());
+        Ok(changed > 0)
     }
-    let conn = store.read_conn();
-    let now = store.query_now();
+
+    pub fn get_message_secret(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        let secret: Option<Vec<u8>> = self
+            .read_conn()
+            .prepare_cached(
+                "SELECT secret FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
+            )?
+            .query_row([&chat.0, &id.0], |row| row.get(0))
+            .optional()?;
+        Ok(secret)
+    }
+
+    pub fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
+                 ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
+            )?
+            .execute(params![lid, pn])?;
+        Ok(())
+    }
+
+    pub fn upsert_lid_pn_batch(&self, pairs: &[(String, String)]) -> Result<()> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        self.with_tx(|tx| {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
+                 ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
+            )?;
+            for (lid, pn) in pairs {
+                stmt.execute(params![lid, pn])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached("SELECT lid, pn FROM lid_pn_map")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
+        self.update_message_column("wire_sender", chat, id, sender)
+    }
+
+    pub fn get_wire_sender(&self, chat: &ChatId, id: &MessageId) -> Result<Option<String>> {
+        let sender: Option<Option<String>> = self
+            .read_conn()
+            .prepare_cached("SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2")?
+            .query_row([&chat.0, &id.0], |row| row.get(0))
+            .optional()?;
+        Ok(sender.flatten())
+    }
+
+    pub fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.read_conn();
+        let now = self.query_now();
     let filter = not_expired_sql("m.", now);
     let batch = 256usize;
     let mut out = Vec::new();
@@ -439,33 +378,30 @@ pub(super) fn list_chat_gallery(
     Ok(out)
 }
 
-pub(super) fn find_message_on_or_after(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    timestamp: i64,
-) -> Result<Option<MessageId>> {
-    let conn = store.read_conn();
-    let filter = not_expired_sql("", store.query_now());
-    let after: Option<String> = conn
-        .prepare_cached(&format!(
-            "SELECT id FROM messages
-             WHERE chat_id = ?1 AND deleted = 0 AND timestamp >= ?2 AND {filter}
-             ORDER BY timestamp ASC, seq ASC, id ASC LIMIT 1"
-        ))?
-        .query_row(params![chat.0, timestamp], |row| row.get(0))
-        .optional()?;
-    if let Some(id) = after {
-        return Ok(Some(MessageId(id)));
+    pub fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>> {
+        let conn = self.read_conn();
+        let filter = not_expired_sql("", self.query_now());
+        let after: Option<String> = conn
+            .prepare_cached(&format!(
+                "SELECT id FROM messages
+                 WHERE chat_id = ?1 AND deleted = 0 AND timestamp >= ?2 AND {filter}
+                 ORDER BY timestamp ASC, seq ASC, id ASC LIMIT 1"
+            ))?
+            .query_row(params![chat.0, timestamp], |row| row.get(0))
+            .optional()?;
+        if let Some(id) = after {
+            return Ok(Some(MessageId(id)));
+        }
+        let before: Option<String> = conn
+            .prepare_cached(&format!(
+                "SELECT id FROM messages
+                 WHERE chat_id = ?1 AND deleted = 0 AND timestamp < ?2 AND {filter}
+                 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1"
+            ))?
+            .query_row(params![chat.0, timestamp], |row| row.get(0))
+            .optional()?;
+        Ok(before.map(MessageId))
     }
-    let before: Option<String> = conn
-        .prepare_cached(&format!(
-            "SELECT id FROM messages
-             WHERE chat_id = ?1 AND deleted = 0 AND timestamp < ?2 AND {filter}
-             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1"
-        ))?
-        .query_row(params![chat.0, timestamp], |row| row.get(0))
-        .optional()?;
-    Ok(before.map(MessageId))
 }
 
 #[cfg(test)]

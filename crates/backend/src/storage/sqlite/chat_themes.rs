@@ -5,91 +5,84 @@ use super::sql::to_json;
 use crate::domain::{ChatId, ChatTheme, ChatThemeEntry};
 use crate::storage::Result;
 
-pub(super) fn set_chat_theme(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    theme: &ChatTheme,
-) -> Result<bool> {
-    if theme.is_empty() {
-        return Ok(false);
-    }
-    let existing: Option<i64> = store
-        .conn()
-        .prepare_cached("SELECT updated_ms FROM chat_themes WHERE chat_id = ?1")?
-        .query_row([&chat.0], |row| row.get(0))
-        .optional()?;
-    if existing.is_some_and(|updated| theme.timestamp_ms < updated) {
-        return Ok(false);
-    }
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO chat_themes (chat_id, theme_json, updated_ms)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT (chat_id) DO UPDATE SET
-                 theme_json = excluded.theme_json,
-                 updated_ms = excluded.updated_ms",
-        )?
-        .execute(params![&chat.0, to_json(theme)?, theme.timestamp_ms])?;
-    Ok(true)
-}
-
-pub(super) fn clear_chat_theme(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    timestamp_ms: i64,
-) -> Result<bool> {
-    let existing: Option<i64> = store
-        .conn()
-        .prepare_cached("SELECT updated_ms FROM chat_themes WHERE chat_id = ?1")?
-        .query_row([&chat.0], |row| row.get(0))
-        .optional()?;
-    let Some(existing) = existing else {
-        return Ok(false);
-    };
-    if timestamp_ms < existing {
-        return Ok(false);
-    }
-    let changed = store
-        .conn()
-        .prepare_cached("DELETE FROM chat_themes WHERE chat_id = ?1")?
-        .execute([&chat.0])?;
-    Ok(changed > 0)
-}
-
-pub(super) fn get_chat_theme(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<ChatTheme>> {
-    let conn = store.read_conn();
-    let stored: Option<String> = conn
-        .prepare_cached("SELECT theme_json FROM chat_themes WHERE chat_id = ?1")?
-        .query_row([&chat.0], |row| row.get(0))
-        .optional()?;
-    stored
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(Into::into)
-}
-
-pub(super) fn list_chat_themes(store: &SqliteChatStore) -> Result<Vec<ChatThemeEntry>> {
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id, theme_json FROM chat_themes ORDER BY updated_ms DESC, chat_id ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (chat_id, json) = row?;
-        let theme: ChatTheme = serde_json::from_str(&json)?;
-        if !theme.is_empty() {
-            out.push(ChatThemeEntry {
-                chat_id: ChatId::new(chat_id),
-                theme,
-            });
+impl SqliteChatStore {
+    pub fn set_chat_theme(&self, chat: &ChatId, theme: &ChatTheme) -> Result<bool> {
+        if theme.is_empty() {
+            return Ok(false);
         }
+        let existing: Option<i64> = self
+            .conn()
+            .prepare_cached("SELECT updated_ms FROM chat_themes WHERE chat_id = ?1")?
+            .query_row([&chat.0], |row| row.get(0))
+            .optional()?;
+        if existing.is_some_and(|updated| theme.timestamp_ms < updated) {
+            return Ok(false);
+        }
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO chat_themes (chat_id, theme_json, updated_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (chat_id) DO UPDATE SET
+                     theme_json = excluded.theme_json,
+                     updated_ms = excluded.updated_ms",
+            )?
+            .execute(params![&chat.0, to_json(theme)?, theme.timestamp_ms])?;
+        Ok(true)
     }
-    Ok(out)
+
+    pub fn clear_chat_theme(&self, chat: &ChatId, timestamp_ms: i64) -> Result<bool> {
+        let existing: Option<i64> = self
+            .conn()
+            .prepare_cached("SELECT updated_ms FROM chat_themes WHERE chat_id = ?1")?
+            .query_row([&chat.0], |row| row.get(0))
+            .optional()?;
+        let Some(existing) = existing else {
+            return Ok(false);
+        };
+        if timestamp_ms < existing {
+            return Ok(false);
+        }
+        let changed = self
+            .conn()
+            .prepare_cached("DELETE FROM chat_themes WHERE chat_id = ?1")?
+            .execute([&chat.0])?;
+        Ok(changed > 0)
+    }
+
+    pub fn get_chat_theme(&self, chat: &ChatId) -> Result<Option<ChatTheme>> {
+        let conn = self.read_conn();
+        let stored: Option<String> = conn
+            .prepare_cached("SELECT theme_json FROM chat_themes WHERE chat_id = ?1")?
+            .query_row([&chat.0], |row| row.get(0))
+            .optional()?;
+        stored
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub fn list_chat_themes(&self) -> Result<Vec<ChatThemeEntry>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT chat_id, theme_json FROM chat_themes ORDER BY updated_ms DESC, chat_id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (chat_id, json) = row?;
+            let theme: ChatTheme = serde_json::from_str(&json)?;
+            if !theme.is_empty() {
+                out.push(ChatThemeEntry {
+                    chat_id: ChatId::new(chat_id),
+                    theme,
+                });
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

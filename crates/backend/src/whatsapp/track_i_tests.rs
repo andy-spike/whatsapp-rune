@@ -105,7 +105,6 @@ fn call_favorites_toggle_and_round_trip_in_settings() {
 #[tokio::test]
 async fn delete_for_everyone_window_accepts_past_48h_and_rejects_past_60h() {
     use crate::domain::{ChatId, MessageId, MessageItem, MessageKind, ReceiptState, UserId};
-    use crate::storage::ChatStore;
     use crate::whatsapp::actions::{REVOKE_WINDOW_SECS, delete_remote};
     use crate::whatsapp::core::now;
     use crate::whatsapp::test_support::Rig;
@@ -179,7 +178,6 @@ async fn delete_for_everyone_window_accepts_past_48h_and_rejects_past_60h() {
 #[test]
 fn logout_wipe_removes_the_app_lock_hash_with_the_data_wipe() {
     use crate::domain::AppLockTimeout;
-    use crate::storage::ChatStore;
     use crate::whatsapp::test_support::Rig;
     let rig = Rig::new();
     let settings = AppSettings {
@@ -261,7 +259,7 @@ fn unreadable_settings_are_an_error_not_disabled_lock_and_reload_recovers() {
 #[tokio::test]
 async fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
     use crate::bridge;
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use crate::whatsapp::{WorkerConfig, run_worker};
     let store = std::sync::Arc::new(SqliteChatStore::open_in_memory().unwrap());
     let settings = AppSettings {
@@ -308,7 +306,7 @@ async fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
 fn failed_wipe_keeps_app_lock_hash_and_reports_error() {
     use crate::bridge;
     use crate::domain::{AppLockTimeout, StatusContent};
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use crate::whatsapp::core::Core;
     let dir = std::env::temp_dir().join(format!(
         "whatsapp-rune-wipe-failure-{}",
@@ -387,7 +385,7 @@ fn failed_wipe_keeps_app_lock_hash_and_reports_error() {
 #[tokio::test]
 async fn worker_logout_cancels_a_running_export() {
     use crate::bridge;
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use crate::whatsapp::{WorkerConfig, run_worker};
     let dir = std::env::temp_dir().join(format!(
         "whatsapp-rune-logout-export-{}",
@@ -539,7 +537,7 @@ fn ensure_account_owner_preserves_same_account_and_wipes_on_switch() {
     use crate::bridge::{self, BackendEvent};
     use crate::domain::{ChatKind, ChatSummary};
     use crate::media::StickerCatalog;
-    use crate::storage::{AccountOwner, ChatStore, SqliteChatStore};
+    use crate::storage::{AccountOwner, SqliteChatStore};
     use crate::whatsapp::core::Core;
     use crate::whatsapp::jid;
 

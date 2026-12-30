@@ -483,7 +483,7 @@ mod tests {
     use super::*;
     use crate::bridge;
     use crate::domain::{ChatKind, MessageKind};
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use std::sync::Arc;
 
     #[test]

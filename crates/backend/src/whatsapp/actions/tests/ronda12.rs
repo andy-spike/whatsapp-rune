@@ -5,7 +5,7 @@ use crate::domain::{
     ReceiptState, STATUS_TTL_SECS, StatusContent, StatusItem, UserId,
 };
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::convert::Content;
 use crate::whatsapp::test_support::*;
 use sha2::{Digest, Sha256};

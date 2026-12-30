@@ -10,8 +10,12 @@ use crate::storage::sqlite::migrations::steps_v48::migrate_v47_to_v48;
 use crate::storage::sqlite::test_support::*;
 use crate::storage::sqlite::SqliteChatStore;
 use crate::storage::{
-    ChatStore, IncomingScheduledEnvelope, PendingMutation, PendingMutationKind,
-    PendingScheduledReveal, StagedHistoryKey, StagedHistoryMeta,
+    IncomingScheduledEnvelope,
+    PendingMutation,
+    PendingMutationKind,
+    PendingScheduledReveal,
+    StagedHistoryKey,
+    StagedHistoryMeta,
 };
 
 fn temp_dir(prefix: &str) -> PathBuf {

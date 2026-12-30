@@ -34,7 +34,7 @@ pub use worker::run_worker;
 
 use crate::bridge::{BackendEvent, WorkerBridge};
 use crate::media::{ScreenShareProvider, VoipAudioOpener, VoipVideoOpener};
-use crate::storage::ChatStore;
+use crate::storage::SqliteChatStore;
 use crate::updates::UpdatePolicy;
 
 #[derive(Clone)]
@@ -49,7 +49,7 @@ pub struct WorkerConfig {
 
 pub fn spawn_worker(
     config: WorkerConfig,
-    store: Arc<dyn ChatStore>,
+    store: Arc<SqliteChatStore>,
     bridge: WorkerBridge,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()

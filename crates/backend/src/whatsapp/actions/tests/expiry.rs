@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::*;
 use crate::bridge;
 use crate::domain::*;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::core::Core;
 
 fn sqlite_rig() -> (Arc<Core>, Arc<SqliteChatStore>, bridge::AppBridge, PathBuf) {

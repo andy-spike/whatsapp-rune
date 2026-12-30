@@ -1,6 +1,6 @@
 use super::*;
 use crate::bridge;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use whatsapp_rust::privacy_settings::{
     PrivacyCategory, PrivacySetting, PrivacySettingsResponse, PrivacyValue,
 };

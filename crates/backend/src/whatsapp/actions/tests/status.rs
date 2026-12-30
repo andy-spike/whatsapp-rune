@@ -1,6 +1,6 @@
 use super::*;
 use crate::bridge;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use whatsapp_rust::waproto::protobuf::EnumValue;
 
 pub type PrivacyAction = wa::sync_action_value::StatusPrivacyAction;

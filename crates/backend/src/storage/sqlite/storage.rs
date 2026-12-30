@@ -8,12 +8,9 @@ use super::sql::to_json;
 use crate::domain::{ChatId, ClearedMedia, MediaReference, MediaStatus, MessageId};
 use crate::storage::Result;
 
-pub(super) fn media_references(
-    store: &SqliteChatStore,
-    chat: Option<&ChatId>,
-    now: i64,
-) -> Result<Vec<MediaReference>> {
-    let conn = store.read_conn();
+impl SqliteChatStore {
+    pub fn media_references(&self, chat: Option<&ChatId>, now: i64) -> Result<Vec<MediaReference>> {
+        let conn = self.read_conn();
     let filter = not_expired_sql("m.", now);
     let base = format!(
         "SELECT m.chat_id, m.id, m.media_local_path, m.media_thumbnail_path,
@@ -54,13 +51,8 @@ pub(super) fn media_references(
     }
 }
 
-pub(super) fn clear_media_for_paths(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    paths: &[PathBuf],
-    now: i64,
-) -> Result<ClearedMedia> {
-    store.with_tx(|tx| {
+    pub fn clear_media_for_paths(&self, chat: &ChatId, paths: &[PathBuf], now: i64) -> Result<ClearedMedia> {
+        self.with_tx(|tx| {
         let mut updated: Vec<MessageId> = Vec::new();
         let mut to_queue: Vec<PathBuf> = Vec::new();
         for path in paths {
@@ -138,6 +130,7 @@ pub(super) fn clear_media_for_paths(
             queued_paths,
         })
     })
+}
 }
 
 #[cfg(test)]

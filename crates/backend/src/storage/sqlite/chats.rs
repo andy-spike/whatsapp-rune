@@ -7,12 +7,13 @@ use super::sql::{from_json_opt, path_text, query_rows, to_json};
 use crate::domain::{ChatFilter, ChatId, ChatPin, ChatNotify, ChatSummary, MediaPreview, MessageId};
 use crate::storage::Result;
 
-pub(super) fn upsert_chat(store: &SqliteChatStore, chat: &ChatSummary) -> Result<()> {
-    write_chat(&store.conn(), chat)
-}
+impl SqliteChatStore {
+    pub fn upsert_chat(&self, chat: &ChatSummary) -> Result<()> {
+        write_chat(&self.conn(), chat)
+    }
 
-pub(super) fn list_chats(store: &SqliteChatStore, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
-    let conn = store.read_conn();
+    pub fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
+        let conn = self.read_conn();
     let mut chats = match &filter {
         ChatFilter::All => {
             let sql = format!(
@@ -70,7 +71,7 @@ pub(super) fn list_chats(store: &SqliteChatStore, filter: ChatFilter) -> Result<
         }
     };
     attach_chat_extras(&conn, &mut chats)?;
-    super::expiry::refresh_chat_previews(&conn, &mut chats, store.query_now())?;
+    super::expiry::refresh_chat_previews(&conn, &mut chats, self.query_now())?;
     if matches!(filter, ChatFilter::Unread) {
         chats.retain(|chat| chat.unread_count > 0);
     }
@@ -78,26 +79,26 @@ pub(super) fn list_chats(store: &SqliteChatStore, filter: ChatFilter) -> Result<
     Ok(chats)
 }
 
-pub(super) fn get_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<ChatSummary>> {
-    let conn = store.read_conn();
-    let sql = format!("SELECT {CHAT_BASE_COLUMNS} FROM chats WHERE id = ?1");
-    let mut chats = query_rows(&conn, &sql, [&chat.0], chat_from_base_row)?;
-    attach_chat_extras(&conn, &mut chats)?;
-    super::expiry::refresh_chat_previews(&conn, &mut chats, store.query_now())?;
-    attach_label_ids(&conn, &mut chats)?;
-    Ok(chats.pop())
-}
+    pub fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>> {
+        let conn = self.read_conn();
+        let sql = format!("SELECT {CHAT_BASE_COLUMNS} FROM chats WHERE id = ?1");
+        let mut chats = query_rows(&conn, &sql, [&chat.0], chat_from_base_row)?;
+        attach_chat_extras(&conn, &mut chats)?;
+        super::expiry::refresh_chat_previews(&conn, &mut chats, self.query_now())?;
+        attach_label_ids(&conn, &mut chats)?;
+        Ok(chats.pop())
+    }
 
-pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool> {
-    delete_chat_collecting_quotes(store, chat).map(|(deleted, _)| deleted)
-}
+    pub fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
+        self.delete_chat_collecting_quotes(chat).map(|(deleted, _)| deleted)
+    }
 
-pub(super) fn delete_chat_collecting_quotes(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn delete_chat_collecting_quotes(
+        &self,
+        chat: &ChatId,
+    ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let mut files = Vec::new();
         {
             let mut stmt = tx.prepare_cached(
@@ -185,24 +186,19 @@ pub(super) fn delete_chat_collecting_quotes(
     })
 }
 
-pub(super) fn clear_messages_before(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    up_to_ts: i64,
-    delete_starred: bool,
-) -> Result<usize> {
-    clear_messages_before_collecting_quotes(store, chat, up_to_ts, delete_starred)
-        .map(|(count, _)| count)
-}
+    pub fn clear_messages_before(&self, chat: &ChatId, up_to_ts: i64, delete_starred: bool) -> Result<usize> {
+        self.clear_messages_before_collecting_quotes(chat, up_to_ts, delete_starred)
+            .map(|(count, _)| count)
+    }
 
-pub(super) fn clear_messages_before_collecting_quotes(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    up_to_ts: i64,
-    delete_starred: bool,
-) -> Result<(usize, Vec<(ChatId, MessageId)>)> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn clear_messages_before_collecting_quotes(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<(usize, Vec<(ChatId, MessageId)>)> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let mut stmt = tx.prepare_cached(
             "SELECT row_id, id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
              FROM messages
@@ -285,125 +281,99 @@ pub(super) fn clear_messages_before_collecting_quotes(
     })
 }
 
-pub(super) fn set_pinned(store: &SqliteChatStore, chat: &ChatId, pinned: bool) -> Result<bool> {
-    store.update_chat_column("pinned", chat, pinned)
-}
+    pub fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
+        self.update_chat_column("pinned", chat, pinned)
+    }
 
-pub(super) fn set_muted_until(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    until: Option<i64>,
-) -> Result<bool> {
-    store.update_chat_column("muted_until", chat, until)
-}
+    pub fn set_muted_until(&self, chat: &ChatId, until: Option<i64>) -> Result<bool> {
+        self.update_chat_column("muted_until", chat, until)
+    }
 
-pub(super) fn set_archived(store: &SqliteChatStore, chat: &ChatId, archived: bool) -> Result<bool> {
-    store.update_chat_column("archived", chat, archived)
-}
+    pub fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool> {
+        self.update_chat_column("archived", chat, archived)
+    }
 
-pub(super) fn set_unread_count(store: &SqliteChatStore, chat: &ChatId, count: u32) -> Result<bool> {
-    let changed = if count == 0 {
-        store
-            .conn()
-            .prepare_cached("UPDATE chats SET unread_count = 0, marked_unread = 0 WHERE id = ?1")?
-            .execute([&chat.0])?
-    } else {
-        store
-            .conn()
-            .prepare_cached("UPDATE chats SET unread_count = ?2 WHERE id = ?1")?
-            .execute(params![&chat.0, count])?
-    };
-    Ok(changed > 0)
-}
+    pub fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
+        let changed = if count == 0 {
+            self.conn()
+                .prepare_cached("UPDATE chats SET unread_count = 0, marked_unread = 0 WHERE id = ?1")?
+                .execute([&chat.0])?
+        } else {
+            self.conn()
+                .prepare_cached("UPDATE chats SET unread_count = ?2 WHERE id = ?1")?
+                .execute(params![&chat.0, count])?
+        };
+        Ok(changed > 0)
+    }
 
-pub(super) fn set_marked_unread(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    marked: bool,
-) -> Result<bool> {
-    store.update_chat_column("marked_unread", chat, marked)
-}
+    pub fn set_marked_unread(&self, chat: &ChatId, marked: bool) -> Result<bool> {
+        self.update_chat_column("marked_unread", chat, marked)
+    }
 
-pub(super) fn is_marked_unread(store: &SqliteChatStore, chat: &ChatId) -> Result<bool> {
-    Ok(store
-        .read_conn()
-        .prepare_cached("SELECT marked_unread FROM chats WHERE id = ?1")?
-        .query_row([&chat.0], |row| row.get::<_, bool>(0))
-        .optional()?
-        .unwrap_or(false))
-}
+    pub fn is_marked_unread(&self, chat: &ChatId) -> Result<bool> {
+        Ok(self
+            .read_conn()
+            .prepare_cached("SELECT marked_unread FROM chats WHERE id = ?1")?
+            .query_row([&chat.0], |row| row.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false))
+    }
 
-pub(super) fn set_chat_ephemeral(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    secs: u32,
-) -> Result<bool> {
-    store.update_chat_column("ephemeral_expiration", chat, secs)
-}
+    pub fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool> {
+        self.update_chat_column("ephemeral_expiration", chat, secs)
+    }
 
-pub(super) fn set_chat_pinned_message(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: Option<&MessageId>,
-    until: Option<i64>,
-) -> Result<bool> {
-    let pins: Vec<ChatPin> = id
-        .map(|message_id| {
-            vec![ChatPin {
-                message_id: message_id.clone(),
-                pinned_at: 0,
-                pinned_until: until,
-            }]
+    pub fn set_chat_pinned_message(&self, chat: &ChatId, id: Option<&MessageId>, until: Option<i64>) -> Result<bool> {
+        let pins: Vec<ChatPin> = id
+            .map(|message_id| {
+                vec![ChatPin {
+                    message_id: message_id.clone(),
+                    pinned_at: 0,
+                    pinned_until: until,
+                }]
+            })
+            .unwrap_or_default();
+        self.with_tx(|tx| {
+            tx.execute(
+                "UPDATE chats SET pinned_message_id = ?2, pinned_until = ?3,
+                     pinned_messages_json = ?4 WHERE id = ?1",
+                params![
+                    chat.0,
+                    id.map(MessageId::as_str),
+                    until,
+                    (!pins.is_empty()).then(|| to_json(&pins)).transpose()?,
+                ],
+            )?;
+            Ok(tx.changes() > 0)
         })
-        .unwrap_or_default();
-    store.with_tx(|tx| {
-        tx.execute(
-            "UPDATE chats SET pinned_message_id = ?2, pinned_until = ?3,
-                 pinned_messages_json = ?4 WHERE id = ?1",
-            params![
+    }
+
+    pub fn set_chat_pinned_messages(&self, chat: &ChatId, pins: &[ChatPin]) -> Result<bool> {
+        let newest = pins
+            .iter()
+            .max_by_key(|pin| (pin.pinned_at, pin.message_id.as_str()));
+        let updated = self
+            .conn()
+            .prepare_cached(
+                "UPDATE chats SET pinned_messages_json = ?2,
+                     pinned_message_id = ?3, pinned_until = ?4 WHERE id = ?1",
+            )?
+            .execute(params![
                 chat.0,
-                id.map(MessageId::as_str),
-                until,
                 (!pins.is_empty()).then(|| to_json(&pins)).transpose()?,
-            ],
-        )?;
-        Ok(tx.changes() > 0)
-    })
-}
+                newest.map(|pin| pin.message_id.as_str()),
+                newest.and_then(|pin| pin.pinned_until),
+            ])?;
+        Ok(updated > 0)
+    }
 
-pub(super) fn set_chat_pinned_messages(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    pins: &[ChatPin],
-) -> Result<bool> {
-    let newest = pins
-        .iter()
-        .max_by_key(|pin| (pin.pinned_at, pin.message_id.as_str()));
-    let updated = store
-        .conn()
-        .prepare_cached(
-            "UPDATE chats SET pinned_messages_json = ?2,
-                 pinned_message_id = ?3, pinned_until = ?4 WHERE id = ?1",
-        )?
-        .execute(params![
-            chat.0,
-            (!pins.is_empty()).then(|| to_json(&pins)).transpose()?,
-            newest.map(|pin| pin.message_id.as_str()),
-            newest.and_then(|pin| pin.pinned_until),
-        ])?;
-    Ok(updated > 0)
-}
-
-pub(super) fn set_chat_notify_for(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    notify_for: ChatNotify,
-) -> Result<bool> {
-    let updated = store
-        .conn()
-        .prepare_cached("UPDATE chats SET notify_for_json = ?2 WHERE id = ?1")?
-        .execute(params![chat.0, to_json(&notify_for)?])?;
-    Ok(updated > 0)
+    pub fn set_chat_notify_for(&self, chat: &ChatId, notify_for: ChatNotify) -> Result<bool> {
+        let updated = self
+            .conn()
+            .prepare_cached("UPDATE chats SET notify_for_json = ?2 WHERE id = ?1")?
+            .execute(params![chat.0, to_json(&notify_for)?])?;
+        Ok(updated > 0)
+    }
 }
 
 pub(super) fn chat_from_base_row(row: &Row<'_>) -> Result<ChatSummary> {

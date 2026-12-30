@@ -1,7 +1,7 @@
 use crate::bridge::{self, AppBridge, BackendEvent};
 use crate::domain::*;
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, PendingMutationKind, SqliteChatStore};
+use crate::storage::{PendingMutationKind, SqliteChatStore};
 use crate::whatsapp::core::{Core, now};
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{ingest, jid, notifications};

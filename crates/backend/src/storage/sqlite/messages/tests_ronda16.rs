@@ -10,7 +10,7 @@ use crate::domain::*;
 use crate::storage::sqlite::migrations::steps_v52::migrate_v51_to_v52;
 use crate::storage::sqlite::test_support::*;
 use crate::storage::sqlite::{SqliteChatStore, backup};
-use crate::storage::{ChatStore, DatabaseBackupKind, IncomingScheduledEnvelope};
+use crate::storage::IncomingScheduledEnvelope;
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -187,7 +187,7 @@ fn v51_to_v52_migrates_idempotently_and_round_trips_scheduled_ephemeral_expirati
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn assert_h1_local_deletes_on(store: &dyn ChatStore) {
+fn assert_h1_local_deletes_on(store: &SqliteChatStore) {
     let c1 = ChatId::new("h1-c1@s.whatsapp.net");
     let c2 = ChatId::new("h1-c2@s.whatsapp.net");
     let c3 = ChatId::new("h1-c3@s.whatsapp.net");
@@ -323,7 +323,7 @@ fn h1_local_deletions_redact_quotes_drafts_raw_proto_and_backup_is_clean() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn assert_h2_strip_raw_quote_on(store: &dyn ChatStore) {
+fn assert_h2_strip_raw_quote_on(store: &SqliteChatStore) {
     let cid = ChatId::new("h2@s.whatsapp.net");
     store.upsert_chat(&chat(&cid.0, 10)).unwrap();
     store.upsert_message(&msg(&cid.0, "m1", 10, "keep body")).unwrap();
@@ -352,7 +352,7 @@ fn h2_strip_raw_message_quote_works_on_sqlite() {
     assert_h2_strip_raw_quote_on(&sqlite);
 }
 
-fn assert_h4_merge_on(store: &dyn ChatStore, now: i64) {
+fn assert_h4_merge_on(store: &SqliteChatStore, now: i64) {
     let from = ChatId::new("h4-from@lid");
     let into = ChatId::new("h4-into@s.whatsapp.net");
     store.upsert_chat(&chat(&from.0, 200)).unwrap();
@@ -417,7 +417,7 @@ fn h4_merge_skips_expired_tombstones_expired_rows_and_clears_stale_preview() {
     assert_eq!(merged.last_message_ts, 0);
 }
 
-fn assert_m1_comment_tombstones_on(store: &dyn ChatStore, now: i64) {
+fn assert_m1_comment_tombstones_on(store: &SqliteChatStore, now: i64) {
     let cid = ChatId::new("m1@g.us");
     let mk = |id: &str, parent: &str, exp: u32, start: i64| CommentItem {
         id: m(id),

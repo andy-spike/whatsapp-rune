@@ -8,29 +8,35 @@ use crate::storage::{
     PendingScheduledReveal, Result,
 };
 
-pub(super) fn get_app_state_needs_resync(store: &SqliteChatStore) -> Result<bool> {
-    Ok(store
-        .read_conn()
-        .query_row(
-            "SELECT app_state_needs_resync FROM account_meta WHERE id = 1",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .optional()?
-        .unwrap_or(false))
-}
+impl SqliteChatStore {
+    pub fn get_app_state_needs_resync(&self) -> Result<bool> {
+        Ok(self
+            .read_conn()
+            .query_row(
+                "SELECT app_state_needs_resync FROM account_meta WHERE id = 1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
 
-pub(super) fn set_app_state_needs_resync(store: &SqliteChatStore, needs: bool) -> Result<()> {
-    store.conn().execute(
-        "INSERT INTO account_meta (id, app_state_needs_resync) VALUES (1, ?1)
-         ON CONFLICT (id) DO UPDATE SET app_state_needs_resync = excluded.app_state_needs_resync",
-        params![needs],
-    )?;
-    Ok(())
-}
+    pub fn set_app_state_needs_resync(&self, needs: bool) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO account_meta (id, app_state_needs_resync) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET app_state_needs_resync = excluded.app_state_needs_resync",
+            params![needs],
+        )?;
+        Ok(())
+    }
 
-pub(super) fn get_wipe_pending(store: &SqliteChatStore) -> Result<bool> {
-    Ok(store.read_conn().query_row("SELECT wipe_pending FROM account_meta WHERE id = 1", [], |row| row.get::<_, bool>(0)).optional()?.unwrap_or(false))
+    pub fn get_wipe_pending(&self) -> Result<bool> {
+        Ok(self
+            .read_conn()
+            .query_row("SELECT wipe_pending FROM account_meta WHERE id = 1", [], |row| row.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false))
+    }
 }
 
 pub(super) fn set_wipe_pending(store: &SqliteChatStore, pending: bool) -> Result<()> {
@@ -42,76 +48,66 @@ pub(super) fn set_wipe_pending(store: &SqliteChatStore, pending: bool) -> Result
     Ok(())
 }
 
-pub(super) fn set_contact_disappearing_default(
-    store: &SqliteChatStore,
-    user: &UserId,
-    duration: u32,
-    setting_timestamp: i64,
-) -> Result<bool> {
-    let changed = store.conn().prepare_cached(
-        "INSERT INTO contact_disappearing_defaults (user_id, duration, setting_timestamp)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT (user_id) DO UPDATE SET
-             duration = excluded.duration,
-             setting_timestamp = excluded.setting_timestamp
-         WHERE excluded.setting_timestamp > contact_disappearing_defaults.setting_timestamp",
-    )?.execute(params![&user.0, duration, setting_timestamp])?;
-    Ok(changed > 0)
-}
+impl SqliteChatStore {
+    pub fn set_contact_disappearing_default(&self, user: &UserId, duration: u32, setting_timestamp: i64) -> Result<bool> {
+        let changed = self.conn().prepare_cached(
+            "INSERT INTO contact_disappearing_defaults (user_id, duration, setting_timestamp)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT (user_id) DO UPDATE SET
+                 duration = excluded.duration,
+                 setting_timestamp = excluded.setting_timestamp
+             WHERE excluded.setting_timestamp > contact_disappearing_defaults.setting_timestamp",
+        )?.execute(params![&user.0, duration, setting_timestamp])?;
+        Ok(changed > 0)
+    }
 
-pub(super) fn get_contact_disappearing_default(
-    store: &SqliteChatStore,
-    user: &UserId,
-) -> Result<Option<(u32, i64)>> {
-    Ok(store
-        .read_conn()
-        .prepare_cached(
-            "SELECT duration, setting_timestamp FROM contact_disappearing_defaults
-             WHERE user_id = ?1",
-        )?
-        .query_row([&user.0], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?)
-}
+    pub fn get_contact_disappearing_default(&self, user: &UserId) -> Result<Option<(u32, i64)>> {
+        Ok(self
+            .read_conn()
+            .prepare_cached(
+                "SELECT duration, setting_timestamp FROM contact_disappearing_defaults
+                 WHERE user_id = ?1",
+            )?
+            .query_row([&user.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?)
+    }
 
-pub(super) fn save_incoming_scheduled_envelope(
-    store: &SqliteChatStore,
-    env: &IncomingScheduledEnvelope,
-) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO incoming_scheduled_envelopes (
-                 reveal_key_id, chat_id, message_id, sender_id, sender_name,
-                 wire_sender, outgoing, timestamp, scheduled_at, raw_proto, created_at,
-                 ephemeral_expiration
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT (chat_id, reveal_key_id) DO UPDATE SET
-                 sender_name = excluded.sender_name,
-                 wire_sender = excluded.wire_sender,
-                 timestamp = excluded.timestamp,
-                 scheduled_at = excluded.scheduled_at,
-                 raw_proto = excluded.raw_proto,
-                 created_at = excluded.created_at,
-                 ephemeral_expiration = excluded.ephemeral_expiration
-             WHERE incoming_scheduled_envelopes.sender_id = excluded.sender_id
-               AND incoming_scheduled_envelopes.message_id = excluded.message_id
-               AND incoming_scheduled_envelopes.outgoing = excluded.outgoing",
-        )?
-        .execute(params![
-            &env.reveal_key_id,
-            &env.chat_id.0,
-            &env.message_id.0,
-            &env.sender_id.0,
-            &env.sender_name,
-            &env.wire_sender,
-            env.outgoing,
-            env.timestamp,
-            env.scheduled_at,
-            &env.raw_proto,
-            env.created_at,
-            env.ephemeral_expiration,
-        ])?;
-    Ok(())
+    pub fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO incoming_scheduled_envelopes (
+                     reveal_key_id, chat_id, message_id, sender_id, sender_name,
+                     wire_sender, outgoing, timestamp, scheduled_at, raw_proto, created_at,
+                     ephemeral_expiration
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT (chat_id, reveal_key_id) DO UPDATE SET
+                     sender_name = excluded.sender_name,
+                     wire_sender = excluded.wire_sender,
+                     timestamp = excluded.timestamp,
+                     scheduled_at = excluded.scheduled_at,
+                     raw_proto = excluded.raw_proto,
+                     created_at = excluded.created_at,
+                     ephemeral_expiration = excluded.ephemeral_expiration
+                 WHERE incoming_scheduled_envelopes.sender_id = excluded.sender_id
+                   AND incoming_scheduled_envelopes.message_id = excluded.message_id
+                   AND incoming_scheduled_envelopes.outgoing = excluded.outgoing",
+            )?
+            .execute(params![
+                &env.reveal_key_id,
+                &env.chat_id.0,
+                &env.message_id.0,
+                &env.sender_id.0,
+                &env.sender_name,
+                &env.wire_sender,
+                env.outgoing,
+                env.timestamp,
+                env.scheduled_at,
+                &env.raw_proto,
+                env.created_at,
+                env.ephemeral_expiration,
+            ])?;
+        Ok(())
+    }
 }
 
 fn incoming_envelope_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IncomingScheduledEnvelope> {
@@ -158,111 +154,88 @@ fn read_incoming_scheduled_envelopes_by_key(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn get_incoming_scheduled_envelope(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<Option<IncomingScheduledEnvelope>> {
-    let mut matches =
-        read_incoming_scheduled_envelopes_by_key(&store.read_conn(), reveal_key_id, Some(2))?;
-    Ok((matches.len() == 1).then(|| matches.pop()).flatten())
-}
+impl SqliteChatStore {
+    pub fn get_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> {
+        let mut matches = read_incoming_scheduled_envelopes_by_key(&self.read_conn(), reveal_key_id, Some(2))?;
+        Ok((matches.len() == 1).then(|| matches.pop()).flatten())
+    }
 
-pub(super) fn get_incoming_scheduled_envelope_for_chat(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    reveal_key_id: &str,
-) -> Result<Option<IncomingScheduledEnvelope>> {
-    Ok(store
-        .read_conn()
-        .prepare_cached(
-            "SELECT reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
-                    outgoing, timestamp, scheduled_at, raw_proto, created_at, ephemeral_expiration
-             FROM incoming_scheduled_envelopes
-             WHERE chat_id = ?1 AND reveal_key_id = ?2",
-        )?
-        .query_row(params![&chat.0, reveal_key_id], incoming_envelope_from_row)
-        .optional()?)
-}
+    pub fn get_incoming_scheduled_envelope_for_chat(&self, chat: &ChatId, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> {
+        Ok(self
+            .read_conn()
+            .prepare_cached(
+                "SELECT reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
+                        outgoing, timestamp, scheduled_at, raw_proto, created_at, ephemeral_expiration
+                 FROM incoming_scheduled_envelopes
+                 WHERE chat_id = ?1 AND reveal_key_id = ?2",
+            )?
+            .query_row(params![&chat.0, reveal_key_id], incoming_envelope_from_row)
+            .optional()?)
+    }
 
-pub(super) fn list_incoming_scheduled_envelopes_by_key(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<Vec<IncomingScheduledEnvelope>> {
-    read_incoming_scheduled_envelopes_by_key(&store.read_conn(), reveal_key_id, None)
-}
+    pub fn list_incoming_scheduled_envelopes_by_key(&self, reveal_key_id: &str) -> Result<Vec<IncomingScheduledEnvelope>> {
+        read_incoming_scheduled_envelopes_by_key(&self.read_conn(), reveal_key_id, None)
+    }
 
-pub(super) fn delete_incoming_scheduled_envelope(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<bool> {
-    store.with_tx(|tx| {
-        let mut matches = read_incoming_scheduled_envelopes_by_key(tx, reveal_key_id, Some(2))?;
-        if matches.len() != 1 {
-            return Ok(false);
-        }
-        let env = matches.pop().unwrap();
-        let changed = tx.execute(
+    pub fn delete_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<bool> {
+        self.with_tx(|tx| {
+            let mut matches = read_incoming_scheduled_envelopes_by_key(tx, reveal_key_id, Some(2))?;
+            if matches.len() != 1 {
+                return Ok(false);
+            }
+            let env = matches.pop().unwrap();
+            let changed = tx.execute(
+                "DELETE FROM incoming_scheduled_envelopes WHERE chat_id = ?1 AND reveal_key_id = ?2",
+                params![&env.chat_id.0, reveal_key_id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn delete_incoming_scheduled_envelope_for_chat(&self, chat: &ChatId, reveal_key_id: &str) -> Result<bool> {
+        let changed = self.conn().execute(
             "DELETE FROM incoming_scheduled_envelopes WHERE chat_id = ?1 AND reveal_key_id = ?2",
-            params![&env.chat_id.0, reveal_key_id],
+            params![&chat.0, reveal_key_id],
         )?;
         Ok(changed > 0)
-    })
-}
+    }
 
-pub(super) fn delete_incoming_scheduled_envelope_for_chat(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    reveal_key_id: &str,
-) -> Result<bool> {
-    let changed = store.conn().execute(
-        "DELETE FROM incoming_scheduled_envelopes WHERE chat_id = ?1 AND reveal_key_id = ?2",
-        params![&chat.0, reveal_key_id],
-    )?;
-    Ok(changed > 0)
-}
+    pub fn take_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> {
+        self.with_tx(|tx| {
+            let mut matches = read_incoming_scheduled_envelopes_by_key(tx, reveal_key_id, Some(2))?;
+            if matches.len() != 1 {
+                return Ok(None);
+            }
+            let env = matches.pop().unwrap();
+            tx.execute(
+                "DELETE FROM incoming_scheduled_envelopes WHERE chat_id = ?1 AND reveal_key_id = ?2",
+                params![&env.chat_id.0, reveal_key_id],
+            )?;
+            Ok(Some(env))
+        })
+    }
 
-pub(super) fn take_incoming_scheduled_envelope(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<Option<IncomingScheduledEnvelope>> {
-    store.with_tx(|tx| {
-        let mut matches = read_incoming_scheduled_envelopes_by_key(tx, reveal_key_id, Some(2))?;
-        if matches.len() != 1 {
-            return Ok(None);
-        }
-        let env = matches.pop().unwrap();
-        tx.execute(
-            "DELETE FROM incoming_scheduled_envelopes WHERE chat_id = ?1 AND reveal_key_id = ?2",
-            params![&env.chat_id.0, reveal_key_id],
-        )?;
-        Ok(Some(env))
-    })
-}
-
-pub(super) fn save_pending_scheduled_reveal(
-    store: &SqliteChatStore,
-    reveal: &PendingScheduledReveal,
-) -> Result<()> {
-    let chat_key = reveal.chat_id.as_ref().map_or("", ChatId::as_str);
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO pending_scheduled_reveals
-                 (reveal_key_id, chat_id, reveal_key, scheduled_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (chat_id, reveal_key_id) DO UPDATE SET
-                 reveal_key = excluded.reveal_key,
-                 scheduled_at = excluded.scheduled_at,
-                 created_at = excluded.created_at",
-        )?
-        .execute(params![
-            &reveal.reveal_key_id,
-            chat_key,
-            &reveal.reveal_key,
-            reveal.scheduled_at,
-            reveal.created_at,
-        ])?;
-    Ok(())
+    pub fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> {
+        let chat_key = reveal.chat_id.as_ref().map_or("", ChatId::as_str);
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO pending_scheduled_reveals
+                     (reveal_key_id, chat_id, reveal_key, scheduled_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (chat_id, reveal_key_id) DO UPDATE SET
+                     reveal_key = excluded.reveal_key,
+                     scheduled_at = excluded.scheduled_at,
+                     created_at = excluded.created_at",
+            )?
+            .execute(params![
+                &reveal.reveal_key_id,
+                chat_key,
+                &reveal.reveal_key,
+                reveal.scheduled_at,
+                reveal.created_at,
+            ])?;
+        Ok(())
+    }
 }
 
 fn pending_reveal_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingScheduledReveal> {
@@ -291,189 +264,154 @@ fn read_pending_scheduled_reveals_by_key(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn get_pending_scheduled_reveal(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<Option<PendingScheduledReveal>> {
-    let mut matches =
-        read_pending_scheduled_reveals_by_key(&store.read_conn(), reveal_key_id, 2)?;
-    Ok((matches.len() == 1).then(|| matches.pop()).flatten())
-}
+impl SqliteChatStore {
+    pub fn get_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> {
+        let mut matches = read_pending_scheduled_reveals_by_key(&self.read_conn(), reveal_key_id, 2)?;
+        Ok((matches.len() == 1).then(|| matches.pop()).flatten())
+    }
 
-pub(super) fn get_pending_scheduled_reveal_for_chat(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    reveal_key_id: &str,
-) -> Result<Option<PendingScheduledReveal>> {
-    Ok(store
-        .read_conn()
-        .prepare_cached(
-            "SELECT reveal_key_id, chat_id, reveal_key, scheduled_at, created_at
-             FROM pending_scheduled_reveals
-             WHERE reveal_key_id = ?2 AND (chat_id = ?1 OR chat_id = '')
-             ORDER BY CASE WHEN chat_id = ?1 THEN 0 ELSE 1 END
-             LIMIT 1",
-        )?
-        .query_row(params![&chat.0, reveal_key_id], pending_reveal_from_row)
-        .optional()?)
-}
+    pub fn get_pending_scheduled_reveal_for_chat(&self, chat: &ChatId, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> {
+        Ok(self
+            .read_conn()
+            .prepare_cached(
+                "SELECT reveal_key_id, chat_id, reveal_key, scheduled_at, created_at
+                 FROM pending_scheduled_reveals
+                 WHERE reveal_key_id = ?2 AND (chat_id = ?1 OR chat_id = '')
+                 ORDER BY CASE WHEN chat_id = ?1 THEN 0 ELSE 1 END
+                 LIMIT 1",
+            )?
+            .query_row(params![&chat.0, reveal_key_id], pending_reveal_from_row)
+            .optional()?)
+    }
 
-pub(super) fn delete_pending_scheduled_reveal(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<bool> {
-    store.with_tx(|tx| {
-        let mut matches = read_pending_scheduled_reveals_by_key(tx, reveal_key_id, 2)?;
-        if matches.len() != 1 {
-            return Ok(false);
-        }
-        let reveal = matches.pop().unwrap();
-        let chat_key = reveal.chat_id.as_ref().map_or("", ChatId::as_str);
-        let changed = tx.execute(
+    pub fn delete_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<bool> {
+        self.with_tx(|tx| {
+            let mut matches = read_pending_scheduled_reveals_by_key(tx, reveal_key_id, 2)?;
+            if matches.len() != 1 {
+                return Ok(false);
+            }
+            let reveal = matches.pop().unwrap();
+            let chat_key = reveal.chat_id.as_ref().map_or("", ChatId::as_str);
+            let changed = tx.execute(
+                "DELETE FROM pending_scheduled_reveals WHERE chat_id = ?1 AND reveal_key_id = ?2",
+                params![chat_key, reveal_key_id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    pub fn delete_pending_scheduled_reveal_for_chat(&self, chat: Option<&ChatId>, reveal_key_id: &str) -> Result<bool> {
+        let chat_key = chat.map_or("", ChatId::as_str);
+        let changed = self.conn().execute(
             "DELETE FROM pending_scheduled_reveals WHERE chat_id = ?1 AND reveal_key_id = ?2",
             params![chat_key, reveal_key_id],
         )?;
         Ok(changed > 0)
-    })
-}
-
-pub(super) fn delete_pending_scheduled_reveal_for_chat(
-    store: &SqliteChatStore,
-    chat: Option<&ChatId>,
-    reveal_key_id: &str,
-) -> Result<bool> {
-    let chat_key = chat.map_or("", ChatId::as_str);
-    let changed = store.conn().execute(
-        "DELETE FROM pending_scheduled_reveals WHERE chat_id = ?1 AND reveal_key_id = ?2",
-        params![chat_key, reveal_key_id],
-    )?;
-    Ok(changed > 0)
-}
-
-pub(super) fn take_pending_scheduled_reveal(
-    store: &SqliteChatStore,
-    reveal_key_id: &str,
-) -> Result<Option<PendingScheduledReveal>> {
-    store.with_tx(|tx| {
-        let mut matches = read_pending_scheduled_reveals_by_key(tx, reveal_key_id, 2)?;
-        if matches.len() != 1 {
-            return Ok(None);
-        }
-        let reveal = matches.pop().unwrap();
-        let chat_key = reveal.chat_id.as_ref().map_or("", ChatId::as_str);
-        tx.execute(
-            "DELETE FROM pending_scheduled_reveals WHERE chat_id = ?1 AND reveal_key_id = ?2",
-            params![chat_key, reveal_key_id],
-        )?;
-        Ok(Some(reveal))
-    })
-}
-
-pub(super) fn add_pending_read_receipt(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    sender_jid: Option<&str>,
-    message_ids: &[String],
-    created_at: i64,
-) -> Result<()> {
-    add_pending_read_receipt_with_range(store, chat, sender_jid, message_ids, None, created_at)?;
-    Ok(())
-}
-
-pub(super) fn add_pending_read_receipt_with_range(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    sender_jid: Option<&str>,
-    message_ids: &[String],
-    message_range: Option<&OfflineMessageRange>,
-    created_at: i64,
-) -> Result<i64> {
-    let ids_json = to_json(&message_ids)?;
-    let range_json = message_range.map(to_json).transpose()?;
-    let conn = store.conn();
-    conn.prepare_cached(
-        "INSERT INTO pending_read_receipts
-             (chat_id, sender_jid, message_ids, created_at, message_range_json)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?
-    .execute(params![&chat.0, sender_jid, ids_json, created_at, range_json])?;
-    Ok(conn.last_insert_rowid())
-}
-
-pub(super) fn list_pending_read_receipts(
-    store: &SqliteChatStore,
-) -> Result<Vec<PendingReadReceiptRow>> {
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, chat_id, sender_jid, message_ids, created_at, message_range_json
-         FROM pending_read_receipts ORDER BY id ASC",
-    )?;
-    let mut rows = stmt.query([])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        let ids_json: String = row.get(3)?;
-        out.push(PendingReadReceiptRow {
-            id: row.get(0)?,
-            chat_id: ChatId::new(row.get::<_, String>(1)?),
-            sender_jid: row.get(2)?,
-            message_ids: serde_json::from_str(&ids_json)?,
-            message_range: from_json_opt(row.get(5)?)?,
-            created_at: row.get(4)?,
-        });
     }
-    Ok(out)
-}
 
-pub(super) fn delete_pending_read_receipt(store: &SqliteChatStore, id: i64) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached("DELETE FROM pending_read_receipts WHERE id = ?1")?
-        .execute([id])?;
-    Ok(())
-}
+    pub fn take_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> {
+        self.with_tx(|tx| {
+            let mut matches = read_pending_scheduled_reveals_by_key(tx, reveal_key_id, 2)?;
+            if matches.len() != 1 {
+                return Ok(None);
+            }
+            let reveal = matches.pop().unwrap();
+            let chat_key = reveal.chat_id.as_ref().map_or("", ChatId::as_str);
+            tx.execute(
+                "DELETE FROM pending_scheduled_reveals WHERE chat_id = ?1 AND reveal_key_id = ?2",
+                params![chat_key, reveal_key_id],
+            )?;
+            Ok(Some(reveal))
+        })
+    }
 
-pub(super) fn delete_pending_read_receipts_for_chat(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached("DELETE FROM pending_read_receipts WHERE chat_id = ?1")?
-        .execute([&chat.0])?;
-    Ok(())
-}
+    pub fn add_pending_read_receipt(&self, chat: &ChatId, sender_jid: Option<&str>, message_ids: &[String], created_at: i64) -> Result<()> {
+        self.add_pending_read_receipt_with_range(chat, sender_jid, message_ids, None, created_at)?;
+        Ok(())
+    }
 
-pub(super) fn add_pending_unread_mark(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    created_at: i64,
-) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO pending_unread_marks (chat_id, created_at) VALUES (?1, ?2)
-             ON CONFLICT (chat_id) DO UPDATE SET
-                 created_at = MIN(pending_unread_marks.created_at, excluded.created_at)",
+    pub fn add_pending_read_receipt_with_range(
+        &self,
+        chat: &ChatId,
+        sender_jid: Option<&str>,
+        message_ids: &[String],
+        message_range: Option<&OfflineMessageRange>,
+        created_at: i64,
+    ) -> Result<i64> {
+        let ids_json = to_json(&message_ids)?;
+        let range_json = message_range.map(to_json).transpose()?;
+        let conn = self.conn();
+        conn.prepare_cached(
+            "INSERT INTO pending_read_receipts
+                 (chat_id, sender_jid, message_ids, created_at, message_range_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?
-        .execute(params![&chat.0, created_at])?;
-    Ok(())
-}
+        .execute(params![&chat.0, sender_jid, ids_json, created_at, range_json])?;
+        Ok(conn.last_insert_rowid())
+    }
 
-pub(super) fn list_pending_unread_marks(store: &SqliteChatStore) -> Result<Vec<ChatId>> {
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id FROM pending_unread_marks ORDER BY created_at ASC, chat_id ASC",
-    )?;
-    let rows = stmt.query_map([], |row| Ok(ChatId::new(row.get::<_, String>(0)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
+    pub fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, chat_id, sender_jid, message_ids, created_at, message_range_json
+             FROM pending_read_receipts ORDER BY id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let ids_json: String = row.get(3)?;
+            out.push(PendingReadReceiptRow {
+                id: row.get(0)?,
+                chat_id: ChatId::new(row.get::<_, String>(1)?),
+                sender_jid: row.get(2)?,
+                message_ids: serde_json::from_str(&ids_json)?,
+                message_range: from_json_opt(row.get(5)?)?,
+                created_at: row.get(4)?,
+            });
+        }
+        Ok(out)
+    }
 
-pub(super) fn delete_pending_unread_mark(store: &SqliteChatStore, chat: &ChatId) -> Result<()> {
-    store
-        .conn()
-        .prepare_cached("DELETE FROM pending_unread_marks WHERE chat_id = ?1")?
-        .execute([&chat.0])?;
-    Ok(())
+    pub fn delete_pending_read_receipt(&self, id: i64) -> Result<()> {
+        self.conn()
+            .prepare_cached("DELETE FROM pending_read_receipts WHERE id = ?1")?
+            .execute([id])?;
+        Ok(())
+    }
+
+    pub fn delete_pending_read_receipts_for_chat(&self, chat: &ChatId) -> Result<()> {
+        self.conn()
+            .prepare_cached("DELETE FROM pending_read_receipts WHERE chat_id = ?1")?
+            .execute([&chat.0])?;
+        Ok(())
+    }
+
+    pub fn add_pending_unread_mark(&self, chat: &ChatId, created_at: i64) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO pending_unread_marks (chat_id, created_at) VALUES (?1, ?2)
+                 ON CONFLICT (chat_id) DO UPDATE SET
+                     created_at = MIN(pending_unread_marks.created_at, excluded.created_at)",
+            )?
+            .execute(params![&chat.0, created_at])?;
+        Ok(())
+    }
+
+    pub fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT chat_id FROM pending_unread_marks ORDER BY created_at ASC, chat_id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| Ok(ChatId::new(row.get::<_, String>(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_pending_unread_mark(&self, chat: &ChatId) -> Result<()> {
+        self.conn()
+            .prepare_cached("DELETE FROM pending_unread_marks WHERE chat_id = ?1")?
+            .execute([&chat.0])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

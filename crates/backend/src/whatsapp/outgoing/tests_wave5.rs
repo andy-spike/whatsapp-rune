@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::ingest;
 use crate::whatsapp::test_support::*;
 use async_trait::async_trait;

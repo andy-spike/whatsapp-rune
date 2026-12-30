@@ -10,7 +10,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::domain::{ChatId, MessageItem, MessageKind};
-use crate::storage::ChatStore;
+use crate::storage::SqliteChatStore;
 
 const EXPORT_COPY_BUFFER: usize = 64 * 1024;
 
@@ -434,7 +434,7 @@ fn missing_media_line(missing: u64) -> String {
 }
 
 pub fn export_chat_to_zip(
-    store: &dyn ChatStore,
+    store: &SqliteChatStore,
     chat: &ChatId,
     include_media: bool,
     target: &Path,

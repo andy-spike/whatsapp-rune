@@ -10,7 +10,7 @@ use crate::domain::*;
 use crate::storage::sqlite::SqliteChatStore;
 use crate::storage::sqlite::migrations::steps_v51::migrate_v50_to_v51;
 use crate::storage::sqlite::test_support::*;
-use crate::storage::{ChatStore, ChatStoreExtras};
+
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

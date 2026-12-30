@@ -5,7 +5,7 @@ use crate::domain::{
     UserId,
 };
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, OfflineActionKind, SqliteChatStore};
+use crate::storage::{OfflineActionKind, SqliteChatStore};
 use crate::whatsapp::outgoing::{self, AlbumTransport, DeliveryPhase, MediaUploader, UploadFields};
 use crate::whatsapp::test_support::*;
 use async_trait::async_trait;

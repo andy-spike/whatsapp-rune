@@ -7,7 +7,7 @@ use crate::bridge;
 use crate::domain::{
     ChatId, MediaMeta, MediaStatus, MessageId, StatusContent, StatusItem, UserId,
 };
-use crate::storage::{ChatStore, SqliteChatStore, StorageError};
+use crate::storage::{SqliteChatStore, StorageError};
 use crate::whatsapp::actions::clock_behind;
 use crate::whatsapp::jid;
 use crate::whatsapp::test_support::*;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::bridge;
 use crate::domain::{ChatKind, ChatSummary, ReceiptState};
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 
 pub fn core_with_store() -> (Arc<Core>, Arc<SqliteChatStore>, crate::bridge::AppBridge) {
     let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());

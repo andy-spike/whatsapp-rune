@@ -9,7 +9,7 @@ use crate::domain::{
     AccountSwitchPrompt, AuthPrompt, ChatDraft, ChatFilter, ChatId, ConnectionState, MessageCursor,
     MessageId, full_avatar_path,
 };
-use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
+use crate::storage::{SqliteChatStore, StagedHistoryKey, StagedHistoryMeta};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -265,7 +265,7 @@ fn load_secondary_startup_data(core: &Core) {
     actions::load_call_logs(core);
 }
 
-pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
+pub async fn run_worker(config: WorkerConfig, store: Arc<SqliteChatStore>, mut bridge: WorkerBridge) {
     let wipe_clean = core::finish_pending_wipe_before_init(
         store.as_ref(),
         &config.media_cache_dir,

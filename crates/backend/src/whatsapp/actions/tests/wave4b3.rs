@@ -1,7 +1,7 @@
 use super::*;
 use crate::bridge;
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, OfflineActionKind, SqliteChatStore};
+use crate::storage::{OfflineActionKind, SqliteChatStore};
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{actions, outgoing};
 

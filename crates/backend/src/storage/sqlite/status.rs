@@ -68,18 +68,15 @@ pub(super) fn reset_downloading_statuses_in_tx(tx: &Transaction<'_>) -> Result<(
     Ok(())
 }
 
-pub(super) fn upsert_status(
-    store: &SqliteChatStore,
-    item: &StatusItem,
-    raw_proto: Option<&[u8]>,
-) -> Result<()> {
-    let audience = item
-        .audience
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()?;
-    let raw = raw_proto.or(item.raw_proto.as_deref());
-    store.with_tx(|tx| {
+impl SqliteChatStore {
+    pub fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
+        let audience = item
+            .audience
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let raw = raw_proto.or(item.raw_proto.as_deref());
+        self.with_tx(|tx| {
         let existing: Option<(String, bool, String)> = tx
             .prepare_cached(
                 "SELECT author_id, outgoing, content_json FROM status_items WHERE id = ?1",
@@ -141,9 +138,9 @@ pub(super) fn upsert_status(
     })
 }
 
-pub(super) fn delete_status(store: &SqliteChatStore, id: &MessageId) -> Result<bool> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn delete_status(&self, id: &MessageId) -> Result<bool> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let content_json: Option<String> = tx
             .prepare_cached("SELECT content_json FROM status_items WHERE id = ?1")?
             .query_row([&id.0], |row| row.get(0))
@@ -160,14 +157,9 @@ pub(super) fn delete_status(store: &SqliteChatStore, id: &MessageId) -> Result<b
     })
 }
 
-pub(super) fn delete_status_for_author(
-    store: &SqliteChatStore,
-    id: &MessageId,
-    author: &UserId,
-    outgoing: bool,
-) -> Result<bool> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn delete_status_for_author(&self, id: &MessageId, author: &UserId, outgoing: bool) -> Result<bool> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let content_json: Option<String> = tx
             .prepare_cached(
                 "SELECT content_json FROM status_items
@@ -188,6 +180,7 @@ pub(super) fn delete_status_for_author(
         }
         Ok(removed > 0)
     })
+}
 }
 
 fn status_item_from_row(row: &rusqlite::Row<'_>) -> Result<StatusItem> {
@@ -210,11 +203,9 @@ fn status_item_from_row(row: &rusqlite::Row<'_>) -> Result<StatusItem> {
     })
 }
 
-pub(super) fn list_statuses_unpruned(
-    store: &SqliteChatStore,
-    since_ts: i64,
-) -> Result<Vec<StatusItem>> {
-    let conn = store.read_conn();
+impl SqliteChatStore {
+    pub fn list_statuses_unpruned(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
                 content_json, viewed, audience_json
@@ -230,12 +221,9 @@ pub(super) fn list_statuses_unpruned(
     Ok(items)
 }
 
-pub(super) fn list_active_statuses(
-    store: &SqliteChatStore,
-    since_ts: i64,
-) -> Result<Vec<StatusItem>> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let expired_contents: Vec<String> = {
             let mut stmt = tx.prepare_cached(
                 "SELECT content_json FROM status_items WHERE timestamp < ?1 AND outgoing = 0",
@@ -271,11 +259,8 @@ pub(super) fn list_active_statuses(
     })
 }
 
-pub(super) fn get_status(
-    store: &SqliteChatStore,
-    id: &MessageId,
-) -> Result<Option<StatusItem>> {
-    let conn = store.read_conn();
+    pub fn get_status(&self, id: &MessageId) -> Result<Option<StatusItem>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
                 content_json, viewed, audience_json
@@ -285,11 +270,8 @@ pub(super) fn get_status(
     rows.next()?.map(status_item_from_row).transpose()
 }
 
-pub(super) fn list_archived_own_statuses(
-    store: &SqliteChatStore,
-    before_ts: i64,
-) -> Result<Vec<StatusItem>> {
-    let conn = store.read_conn();
+    pub fn list_archived_own_statuses(&self, before_ts: i64) -> Result<Vec<StatusItem>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
                 content_json, viewed, audience_json
@@ -305,12 +287,9 @@ pub(super) fn list_archived_own_statuses(
     Ok(items)
 }
 
-pub(super) fn delete_archived_own_statuses(
-    store: &SqliteChatStore,
-    before_ts: i64,
-) -> Result<usize> {
-    let now = store.query_now();
-    store.with_tx(|tx| {
+    pub fn delete_archived_own_statuses(&self, before_ts: i64) -> Result<usize> {
+        let now = self.query_now();
+        self.with_tx(|tx| {
         let contents: Vec<String> = {
             let mut stmt = tx.prepare_cached(
                 "SELECT content_json FROM status_items WHERE outgoing = 1 AND timestamp < ?1",
@@ -334,12 +313,13 @@ pub(super) fn delete_archived_own_statuses(
     })
 }
 
-pub(super) fn mark_status_viewed(store: &SqliteChatStore, id: &MessageId) -> Result<bool> {
-    let changed = store.conn().execute(
-        "UPDATE status_items SET viewed = 1 WHERE id = ?1 AND viewed = 0",
-        [&id.0],
-    )?;
-    Ok(changed > 0)
+    pub fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE status_items SET viewed = 1 WHERE id = ?1 AND viewed = 0",
+            [&id.0],
+        )?;
+        Ok(changed > 0)
+    }
 }
 
 fn status_item_owned(store: &SqliteChatStore, status_id: &MessageId) -> Result<bool> {
@@ -352,145 +332,125 @@ fn status_item_owned(store: &SqliteChatStore, status_id: &MessageId) -> Result<b
     Ok(owned)
 }
 
-pub(super) fn record_status_viewer(
-    store: &SqliteChatStore,
-    status_id: &MessageId,
-    viewer: &UserId,
-    at: i64,
-) -> Result<bool> {
-    if !status_item_owned(store, status_id)? {
-        return Ok(false);
-    }
-    let changed = store.conn().execute(
-        "INSERT INTO status_viewers (status_id, viewer_id, viewed_at)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(status_id, viewer_id) DO UPDATE SET
-             viewed_at = COALESCE(status_viewers.viewed_at, excluded.viewed_at)",
-        params![status_id.0, viewer.0, at],
-    )?;
-    Ok(changed > 0)
-}
-
-pub(super) fn set_status_reaction(
-    store: &SqliteChatStore,
-    status_id: &MessageId,
-    viewer: &UserId,
-    emoji: &str,
-    at: i64,
-) -> Result<bool> {
-    if !status_item_owned(store, status_id)? {
-        return Ok(false);
-    }
-    let emoji = emoji.trim();
-    if emoji.is_empty() {
-        store.conn().execute(
-            "UPDATE status_viewers SET reaction = NULL, reacted_at = NULL
-             WHERE status_id = ?1 AND viewer_id = ?2",
-            params![status_id.0, viewer.0],
-        )?;
-        return Ok(true);
-    }
-    store.conn().execute(
-        "INSERT INTO status_viewers (status_id, viewer_id, viewed_at, reaction, reacted_at)
-         VALUES (?1, ?2, ?3, ?4, ?3)
-         ON CONFLICT(status_id, viewer_id) DO UPDATE SET
-             viewed_at = COALESCE(status_viewers.viewed_at, excluded.viewed_at),
-             reaction = excluded.reaction,
-             reacted_at = excluded.reacted_at",
-        params![status_id.0, viewer.0, at, emoji],
-    )?;
-    Ok(true)
-}
-
-pub(super) fn list_status_viewers(
-    store: &SqliteChatStore,
-    status_id: &MessageId,
-) -> Result<Vec<StatusViewerEntry>> {
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT viewer_id, viewed_at, reaction, reacted_at
-         FROM status_viewers
-         WHERE status_id = ?1
-         ORDER BY COALESCE(reacted_at, viewed_at) DESC, viewer_id ASC",
-    )?;
-    let rows = stmt.query_map([&status_id.0], |row| {
-        Ok(StatusViewerEntry {
-            user_id: UserId(row.get(0)?),
-            name: String::new(),
-            avatar_path: None,
-            viewed_at: row.get(1)?,
-            reaction: row.get(2)?,
-            reacted_at: row.get(3)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub(super) fn set_status_muted(store: &SqliteChatStore, user: &UserId, muted: bool) -> Result<()> {
-    let conn = store.conn();
-    if muted {
-        conn.execute(
-            "INSERT INTO status_mutes (user_id, muted) VALUES (?1, 1)
-             ON CONFLICT(user_id) DO UPDATE SET muted = 1",
-            [&user.0],
-        )?;
-    } else {
-        conn.execute("DELETE FROM status_mutes WHERE user_id = ?1", [&user.0])?;
-    }
-    Ok(())
-}
-
-pub(super) fn list_muted_status_users(store: &SqliteChatStore) -> Result<Vec<UserId>> {
-    let conn = store.read_conn();
-    let mut stmt = conn
-        .prepare_cached("SELECT user_id FROM status_mutes WHERE muted = 1 ORDER BY user_id ASC")?;
-    let rows = stmt.query_map([], |row| Ok(UserId(row.get(0)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub(super) fn get_status_raw_proto(
-    store: &SqliteChatStore,
-    id: &MessageId,
-) -> Result<Option<Vec<u8>>> {
-    let raw: Option<Option<Vec<u8>>> = store
-        .read_conn()
-        .prepare_cached("SELECT raw_proto FROM status_items WHERE id = ?1")?
-        .query_row([&id.0], |row| row.get(0))
-        .optional()?;
-    Ok(raw.flatten())
-}
-
-pub(super) fn update_status_media(
-    store: &SqliteChatStore,
-    id: &MessageId,
-    status: MediaStatus,
-    local_path: Option<&Path>,
-) -> Result<bool> {
-    let conn = store.conn();
-    let existing: Option<String> = conn
-        .prepare_cached("SELECT content_json FROM status_items WHERE id = ?1")?
-        .query_row([&id.0], |row| row.get(0))
-        .optional()?;
-    let Some(json) = existing else {
-        return Ok(false);
-    };
-    let mut content: StatusContent = serde_json::from_str(&json)?;
-    let Some(media) = content.media_mut() else {
-        return Ok(false);
-    };
-    media.status = status;
-    if let Some(path) = local_path {
-        media.local_path = Some(path.to_path_buf());
-        let thumbnail = path.with_extension("thumb.jpg");
-        if thumbnail.is_file() {
-            media.thumbnail_path = Some(thumbnail);
+impl SqliteChatStore {
+    pub fn record_status_viewer(&self, status_id: &MessageId, viewer: &UserId, at: i64) -> Result<bool> {
+        if !status_item_owned(self, status_id)? {
+            return Ok(false);
         }
+        let changed = self.conn().execute(
+            "INSERT INTO status_viewers (status_id, viewer_id, viewed_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(status_id, viewer_id) DO UPDATE SET
+                 viewed_at = COALESCE(status_viewers.viewed_at, excluded.viewed_at)",
+            params![status_id.0, viewer.0, at],
+        )?;
+        Ok(changed > 0)
     }
-    let updated = conn.execute(
-        "UPDATE status_items SET content_json = ?2 WHERE id = ?1",
-        params![id.0, to_json(&content)?],
-    )?;
-    Ok(updated > 0)
+
+    pub fn set_status_reaction(&self, status_id: &MessageId, viewer: &UserId, emoji: &str, at: i64) -> Result<bool> {
+        if !status_item_owned(self, status_id)? {
+            return Ok(false);
+        }
+        let emoji = emoji.trim();
+        if emoji.is_empty() {
+            self.conn().execute(
+                "UPDATE status_viewers SET reaction = NULL, reacted_at = NULL
+                 WHERE status_id = ?1 AND viewer_id = ?2",
+                params![status_id.0, viewer.0],
+            )?;
+            return Ok(true);
+        }
+        self.conn().execute(
+            "INSERT INTO status_viewers (status_id, viewer_id, viewed_at, reaction, reacted_at)
+             VALUES (?1, ?2, ?3, ?4, ?3)
+             ON CONFLICT(status_id, viewer_id) DO UPDATE SET
+                 viewed_at = COALESCE(status_viewers.viewed_at, excluded.viewed_at),
+                 reaction = excluded.reaction,
+                 reacted_at = excluded.reacted_at",
+            params![status_id.0, viewer.0, at, emoji],
+        )?;
+        Ok(true)
+    }
+
+    pub fn list_status_viewers(&self, status_id: &MessageId) -> Result<Vec<StatusViewerEntry>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT viewer_id, viewed_at, reaction, reacted_at
+             FROM status_viewers
+             WHERE status_id = ?1
+             ORDER BY COALESCE(reacted_at, viewed_at) DESC, viewer_id ASC",
+        )?;
+        let rows = stmt.query_map([&status_id.0], |row| {
+            Ok(StatusViewerEntry {
+                user_id: UserId(row.get(0)?),
+                name: String::new(),
+                avatar_path: None,
+                viewed_at: row.get(1)?,
+                reaction: row.get(2)?,
+                reacted_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> {
+        let conn = self.conn();
+        if muted {
+            conn.execute(
+                "INSERT INTO status_mutes (user_id, muted) VALUES (?1, 1)
+                 ON CONFLICT(user_id) DO UPDATE SET muted = 1",
+                [&user.0],
+            )?;
+        } else {
+            conn.execute("DELETE FROM status_mutes WHERE user_id = ?1", [&user.0])?;
+        }
+        Ok(())
+    }
+
+    pub fn list_muted_status_users(&self) -> Result<Vec<UserId>> {
+        let conn = self.read_conn();
+        let mut stmt = conn
+            .prepare_cached("SELECT user_id FROM status_mutes WHERE muted = 1 ORDER BY user_id ASC")?;
+        let rows = stmt.query_map([], |row| Ok(UserId(row.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn get_status_raw_proto(&self, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        let raw: Option<Option<Vec<u8>>> = self
+            .read_conn()
+            .prepare_cached("SELECT raw_proto FROM status_items WHERE id = ?1")?
+            .query_row([&id.0], |row| row.get(0))
+            .optional()?;
+        Ok(raw.flatten())
+    }
+
+    pub fn update_status_media(&self, id: &MessageId, status: MediaStatus, local_path: Option<&Path>) -> Result<bool> {
+        let conn = self.conn();
+        let existing: Option<String> = conn
+            .prepare_cached("SELECT content_json FROM status_items WHERE id = ?1")?
+            .query_row([&id.0], |row| row.get(0))
+            .optional()?;
+        let Some(json) = existing else {
+            return Ok(false);
+        };
+        let mut content: StatusContent = serde_json::from_str(&json)?;
+        let Some(media) = content.media_mut() else {
+            return Ok(false);
+        };
+        media.status = status;
+        if let Some(path) = local_path {
+            media.local_path = Some(path.to_path_buf());
+            let thumbnail = path.with_extension("thumb.jpg");
+            if thumbnail.is_file() {
+                media.thumbnail_path = Some(thumbnail);
+            }
+        }
+        let updated = conn.execute(
+            "UPDATE status_items SET content_json = ?2 WHERE id = ?1",
+            params![id.0, to_json(&content)?],
+        )?;
+        Ok(updated > 0)
+    }
 }
 
 #[cfg(test)]

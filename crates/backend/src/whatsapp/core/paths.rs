@@ -118,7 +118,7 @@ pub(crate) fn clean_pending_wipe_disk(
 }
 
 pub(crate) fn finish_pending_wipe_before_init(
-    store: &dyn ChatStore,
+    store: &SqliteChatStore,
     cache_dir: &Path,
     session_db: &Path,
 ) -> bool {

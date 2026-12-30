@@ -7,7 +7,6 @@ use rusqlite::Connection;
 use crate::domain::*;
 use crate::storage::sqlite::{SqliteChatStore, backup};
 use crate::storage::sqlite::test_support::*;
-use crate::storage::{ChatStore, DatabaseBackupKind};
 
 fn temp_dir(prefix: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -57,7 +56,7 @@ fn mention(token: &str, user: &str) -> Mention {
     }
 }
 
-fn assert_expired_quotes_hidden_on(store: &dyn ChatStore, set_now: impl Fn(i64)) {
+fn assert_expired_quotes_hidden_on(store: &SqliteChatStore, set_now: impl Fn(i64)) {
     let c1 = ChatId::new("c1@s.whatsapp.net");
     let c2 = ChatId::new("c2@s.whatsapp.net");
     let now = 2_000_i64;
@@ -208,7 +207,7 @@ fn expired_quotes_hidden_non_destructively_in_sqlite() {
     assert!(exported.iter().find(|x| x.id == m("q-same")).unwrap().reply_to.is_none());
 }
 
-fn assert_merge_rewrites_remote_quotes(store: &dyn ChatStore) {
+fn assert_merge_rewrites_remote_quotes(store: &SqliteChatStore) {
     let lid = ChatId::new("12345@lid");
     let pn = ChatId::new("15550001111@s.whatsapp.net");
     let group = ChatId::new("99999@g.us");
@@ -333,7 +332,7 @@ fn list_unmerged_lid_pairs_discovers_orphan_remote_quote_references() {
     );
 }
 
-fn assert_extras_on(store: &dyn ChatStore) {
+fn assert_extras_on(store: &SqliteChatStore) {
     let cid = ChatId::new("extras@s.whatsapp.net");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

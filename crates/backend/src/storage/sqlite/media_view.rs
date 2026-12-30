@@ -146,49 +146,51 @@ fn query_page(
     Ok(rows)
 }
 
-pub(super) fn list_global_media(
-    store: &SqliteChatStore,
-    filter: MediaViewFilter,
-    sort: MediaViewSort,
-    before: Option<&MediaViewCursor>,
-    limit: usize,
-) -> Result<MediaViewPage> {
-    if limit == 0 {
-        return Ok(MediaViewPage::default());
-    }
-    let now = store.query_now();
-    let batch = (limit + 8).clamp(64, 500);
-    let mut cursor = before.cloned();
-    let mut collected: Vec<MessageItem> = Vec::new();
-    loop {
-        let rows = query_page(store, filter, sort, cursor.as_ref(), batch, now)?;
-        let fetched = rows.len();
-        if fetched == 0 {
-            break;
+impl SqliteChatStore {
+    pub fn list_global_media(
+        &self,
+        filter: MediaViewFilter,
+        sort: MediaViewSort,
+        before: Option<&MediaViewCursor>,
+        limit: usize,
+    ) -> Result<MediaViewPage> {
+        if limit == 0 {
+            return Ok(MediaViewPage::default());
         }
-        let mut last_cursor = None;
-        for message in rows {
-            last_cursor = Some(MediaViewCursor::for_message(&message, sort));
-            if media_view_matches(&message, filter) {
-                collected.push(message);
-                if collected.len() > limit {
-                    collected.truncate(limit);
-                    return Ok(MediaViewPage {
-                        messages: collected,
-                        has_more: true,
-                    });
+        let now = self.query_now();
+        let batch = (limit + 8).clamp(64, 500);
+        let mut cursor = before.cloned();
+        let mut collected: Vec<MessageItem> = Vec::new();
+        loop {
+            let rows = query_page(self, filter, sort, cursor.as_ref(), batch, now)?;
+            let fetched = rows.len();
+            if fetched == 0 {
+                break;
+            }
+            let mut last_cursor = None;
+            for message in rows {
+                last_cursor = Some(MediaViewCursor::for_message(&message, sort));
+                if media_view_matches(&message, filter) {
+                    collected.push(message);
+                    if collected.len() > limit {
+                        collected.truncate(limit);
+                        return Ok(MediaViewPage {
+                            messages: collected,
+                            has_more: true,
+                        });
+                    }
                 }
             }
+            if fetched < batch {
+                break;
+            }
+            cursor = last_cursor;
         }
-        if fetched < batch {
-            break;
-        }
-        cursor = last_cursor;
+        Ok(MediaViewPage {
+            messages: collected,
+            has_more: false,
+        })
     }
-    Ok(MediaViewPage {
-        messages: collected,
-        has_more: false,
-    })
 }
 
 #[cfg(test)]

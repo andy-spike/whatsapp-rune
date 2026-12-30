@@ -1,4 +1,4 @@
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::core::Core;
 use crate::whatsapp::jid;
 

@@ -7,123 +7,119 @@ use crate::domain::{
 };
 use crate::storage::{Result, StorageError};
 
-pub(super) fn has_nearby_call_message(
-    store: &SqliteChatStore,
-    chat_id: &ChatId,
-    timestamp: i64,
-    is_video: bool,
-    outgoing: bool,
-) -> Result<bool> {
-    let lower = timestamp.saturating_sub(15);
-    let upper = timestamp.saturating_add(15);
-    let matches = query_rows(
-        &store.read_conn(),
-        "SELECT kind_json FROM messages
-         WHERE chat_id = ?1 AND deleted = 0 AND outgoing = ?2
-           AND timestamp BETWEEN ?3 AND ?4
-           AND kind_json LIKE '{\"Call\":%'",
-        params![chat_id.0, outgoing, lower, upper],
-        |row| Ok(row.get::<_, String>(0)?),
-    )?;
-    Ok(matches.iter().any(|kind_json| {
-        matches!(
-            serde_json::from_str::<MessageKind>(kind_json),
-            Ok(MessageKind::Call {
-                is_video: existing,
-                ..
-            }) if existing == is_video
-        )
-    }))
-}
-
-pub(super) fn upsert_call_log(store: &SqliteChatStore, record: &CallRecord) -> Result<()> {
-    let participants = to_json(&record.participants)?;
-    store.conn().execute(
-        "INSERT INTO call_logs
-             (call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
-              outcome, started_at, duration_secs, participants_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT(call_id) DO UPDATE SET
-             peer_id = excluded.peer_id,
-             peer_name = excluded.peer_name,
-             chat_id = excluded.chat_id,
-             direction = excluded.direction,
-             is_video = excluded.is_video,
-             is_group = excluded.is_group,
-             outcome = excluded.outcome,
-             started_at = excluded.started_at,
-             duration_secs = excluded.duration_secs,
-             participants_json = excluded.participants_json",
-        params![
-            record.call_id,
-            record.peer_id.0,
-            record.peer_name,
-            record.chat_id.as_ref().map(|chat| chat.0.as_str()),
-            record.direction.as_str(),
-            record.is_video,
-            record.is_group,
-            record.outcome.as_str(),
-            record.started_at,
-            record.duration_secs.map(i64::from),
-            participants,
-        ],
-    )?;
-    Ok(())
-}
-
-pub(super) fn list_call_logs(store: &SqliteChatStore, limit: usize) -> Result<Vec<CallRecord>> {
-    if limit == 0 {
-        return Ok(Vec::new());
+impl SqliteChatStore {
+    pub fn has_nearby_call_message(
+        &self,
+        chat_id: &ChatId,
+        timestamp: i64,
+        is_video: bool,
+        outgoing: bool,
+    ) -> Result<bool> {
+        let lower = timestamp.saturating_sub(15);
+        let upper = timestamp.saturating_add(15);
+        let matches = query_rows(
+            &self.read_conn(),
+            "SELECT kind_json FROM messages
+             WHERE chat_id = ?1 AND deleted = 0 AND outgoing = ?2
+               AND timestamp BETWEEN ?3 AND ?4
+               AND kind_json LIKE '{\"Call\":%'",
+            params![chat_id.0, outgoing, lower, upper],
+            |row| Ok(row.get::<_, String>(0)?),
+        )?;
+        Ok(matches.iter().any(|kind_json| {
+            matches!(
+                serde_json::from_str::<MessageKind>(kind_json),
+                Ok(MessageKind::Call {
+                    is_video: existing,
+                    ..
+                }) if existing == is_video
+            )
+        }))
     }
-    query_rows(
-        &store.read_conn(),
-        "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
-                outcome, started_at, duration_secs, participants_json
-         FROM call_logs
-         ORDER BY started_at DESC, call_id ASC
-         LIMIT ?1",
-        [sql_limit(limit)],
-        call_log_from_row,
-    )
-}
 
-pub(super) fn get_call_log(
-    store: &SqliteChatStore,
-    call_id: &str,
-) -> Result<Option<CallRecord>> {
-    let rows = query_rows(
-        &store.read_conn(),
-        "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
-                outcome, started_at, duration_secs, participants_json
-         FROM call_logs
-         WHERE call_id = ?1",
-        [call_id],
-        call_log_from_row,
-    )?;
-    Ok(rows.into_iter().next())
-}
+    pub fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
+        let participants = to_json(&record.participants)?;
+        self.conn().execute(
+            "INSERT INTO call_logs
+                 (call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
+                  outcome, started_at, duration_secs, participants_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(call_id) DO UPDATE SET
+                 peer_id = excluded.peer_id,
+                 peer_name = excluded.peer_name,
+                 chat_id = excluded.chat_id,
+                 direction = excluded.direction,
+                 is_video = excluded.is_video,
+                 is_group = excluded.is_group,
+                 outcome = excluded.outcome,
+                 started_at = excluded.started_at,
+                 duration_secs = excluded.duration_secs,
+                 participants_json = excluded.participants_json",
+            params![
+                record.call_id,
+                record.peer_id.0,
+                record.peer_name,
+                record.chat_id.as_ref().map(|chat| chat.0.as_str()),
+                record.direction.as_str(),
+                record.is_video,
+                record.is_group,
+                record.outcome.as_str(),
+                record.started_at,
+                record.duration_secs.map(i64::from),
+                participants,
+            ],
+        )?;
+        Ok(())
+    }
 
-pub(super) fn expire_stale_ongoing_calls(
-    store: &SqliteChatStore,
-    older_than_ts: i64,
-) -> Result<usize> {
-    let updated = store.conn().execute(
-        "UPDATE call_logs SET outcome = 'missed' WHERE outcome = 'ongoing' AND started_at < ?1",
-        [older_than_ts],
-    )?;
-    Ok(updated)
-}
+    pub fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        query_rows(
+            &self.read_conn(),
+            "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
+                    outcome, started_at, duration_secs, participants_json
+             FROM call_logs
+             ORDER BY started_at DESC, call_id ASC
+             LIMIT ?1",
+            [sql_limit(limit)],
+            call_log_from_row,
+        )
+    }
 
-pub(super) fn delete_call_log(store: &SqliteChatStore, call_id: &str) -> Result<bool> {
-    let removed = store
-        .conn()
-        .execute("DELETE FROM call_logs WHERE call_id = ?1", [call_id])?;
-    Ok(removed > 0)
-}
+    pub fn get_call_log(&self, call_id: &str) -> Result<Option<CallRecord>> {
+        let rows = query_rows(
+            &self.read_conn(),
+            "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
+                    outcome, started_at, duration_secs, participants_json
+             FROM call_logs
+             WHERE call_id = ?1",
+            [call_id],
+            call_log_from_row,
+        )?;
+        Ok(rows.into_iter().next())
+    }
 
-pub(super) fn clear_call_logs(store: &SqliteChatStore) -> Result<()> {
-    store.conn().execute("DELETE FROM call_logs", [])?;
-    Ok(())
+    pub fn expire_stale_ongoing_calls(&self, older_than_ts: i64) -> Result<usize> {
+        let updated = self.conn().execute(
+            "UPDATE call_logs SET outcome = 'missed' WHERE outcome = 'ongoing' AND started_at < ?1",
+            [older_than_ts],
+        )?;
+        Ok(updated)
+    }
+
+    pub fn delete_call_log(&self, call_id: &str) -> Result<bool> {
+        let removed = self
+            .conn()
+            .execute("DELETE FROM call_logs WHERE call_id = ?1", [call_id])?;
+        Ok(removed > 0)
+    }
+
+    pub fn clear_call_logs(&self) -> Result<()> {
+        self.conn().execute("DELETE FROM call_logs", [])?;
+        Ok(())
+    }
 }
 
 pub(super) fn call_log_from_row(row: &Row<'_>) -> Result<CallRecord> {

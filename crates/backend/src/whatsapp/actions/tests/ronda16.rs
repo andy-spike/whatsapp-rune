@@ -5,7 +5,7 @@ use crate::domain::{
     ReceiptState, ScheduledMessageItem, ScheduledState, UserId,
 };
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::actions;
 use crate::whatsapp::ingest;
 use crate::whatsapp::test_support::*;

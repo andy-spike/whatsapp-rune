@@ -9,11 +9,9 @@ fn not_expired_comment_sql(now: i64) -> String {
     format!("(ephemeral_expiration = 0 OR {start} <= 0 OR ({start} + ephemeral_expiration) > {now})")
 }
 
-pub(super) fn upsert_community_comment(
-    store: &SqliteChatStore,
-    comment: &CommentItem,
-) -> Result<bool> {
-    store.with_tx(|tx| {
+impl SqliteChatStore {
+    pub fn upsert_community_comment(&self, comment: &CommentItem) -> Result<bool> {
+        self.with_tx(|tx| {
         let tombstoned: bool = tx
             .prepare_cached(
                 "SELECT EXISTS(
@@ -71,13 +69,13 @@ pub(super) fn upsert_community_comment(
     })
 }
 
-pub(super) fn update_community_comment_text(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    text: &str,
-) -> Result<Option<MessageId>> {
-    store.with_tx(|tx| {
+    pub fn update_community_comment_text(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        text: &str,
+    ) -> Result<Option<MessageId>> {
+        self.with_tx(|tx| {
         let row: Option<(String, String)> = tx
             .prepare_cached(
                 "SELECT parent_message_id, text
@@ -105,13 +103,13 @@ pub(super) fn update_community_comment_text(
     })
 }
 
-pub(super) fn get_community_comment(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-) -> Result<Option<CommentItem>> {
-    let conn = store.read_conn();
-    let filter = not_expired_comment_sql(store.query_now());
+    pub fn get_community_comment(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<Option<CommentItem>> {
+        let conn = self.read_conn();
+        let filter = not_expired_comment_sql(self.query_now());
     let sql = format!(
         "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text, ephemeral_expiration, ephemeral_start
          FROM community_comments
@@ -138,13 +136,13 @@ pub(super) fn get_community_comment(
         .optional()?)
 }
 
-pub(super) fn delete_community_comment(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    deleted_at: i64,
-) -> Result<Option<MessageId>> {
-    store.with_tx(|tx| {
+    pub fn delete_community_comment(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        deleted_at: i64,
+    ) -> Result<Option<MessageId>> {
+        self.with_tx(|tx| {
         let parent: Option<String> = tx
             .prepare_cached(
                 "SELECT parent_message_id FROM community_comments WHERE chat_id = ?1 AND id = ?2 LIMIT 1",
@@ -164,13 +162,13 @@ pub(super) fn delete_community_comment(
     })
 }
 
-pub(super) fn list_community_comments(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    parent_message_id: &MessageId,
-) -> Result<Vec<CommentItem>> {
-    let conn = store.read_conn();
-    let filter = not_expired_comment_sql(store.query_now());
+    pub fn list_community_comments(
+        &self,
+        chat: &ChatId,
+        parent_message_id: &MessageId,
+    ) -> Result<Vec<CommentItem>> {
+        let conn = self.read_conn();
+        let filter = not_expired_comment_sql(self.query_now());
     let sql = format!(
         "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text, ephemeral_expiration, ephemeral_start
          FROM community_comments
@@ -195,12 +193,9 @@ pub(super) fn list_community_comments(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn count_community_comments(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<Vec<(MessageId, usize)>> {
-    let conn = store.read_conn();
-    let filter = not_expired_comment_sql(store.query_now());
+    pub fn count_community_comments(&self, chat: &ChatId) -> Result<Vec<(MessageId, usize)>> {
+        let conn = self.read_conn();
+        let filter = not_expired_comment_sql(self.query_now());
     let sql = format!(
         "SELECT parent_message_id, COUNT(*)
          FROM community_comments
@@ -216,11 +211,8 @@ pub(super) fn count_community_comments(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn delete_expired_community_comments(
-    store: &SqliteChatStore,
-    now: i64,
-) -> Result<Vec<(ChatId, MessageId)>> {
-    store.with_tx(|tx| {
+    pub fn delete_expired_community_comments(&self, now: i64) -> Result<Vec<(ChatId, MessageId)>> {
+        self.with_tx(|tx| {
         let deleted: Vec<(String, String, String)> = {
             let mut stmt = tx.prepare_cached(
                 "DELETE FROM community_comments
@@ -258,15 +250,13 @@ pub(super) fn delete_expired_community_comments(
     })
 }
 
-pub(super) fn delete_community_comments_for_chat(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-) -> Result<usize> {
-    let changed = store
-        .conn()
-        .prepare_cached("DELETE FROM community_comments WHERE chat_id = ?1")?
-        .execute([&chat.0])?;
-    Ok(changed)
+    pub fn delete_community_comments_for_chat(&self, chat: &ChatId) -> Result<usize> {
+        let changed = self
+            .conn()
+            .prepare_cached("DELETE FROM community_comments WHERE chat_id = ?1")?
+            .execute([&chat.0])?;
+        Ok(changed)
+    }
 }
 
 #[cfg(test)]

@@ -265,7 +265,7 @@ mod tests {
     use super::*;
     use crate::bridge;
     use crate::domain::{ChatKind, ChatSummary, MessageId, MessageKind, ReceiptState, UserId};
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use crate::whatsapp::core::now;
     use std::sync::Arc;
 

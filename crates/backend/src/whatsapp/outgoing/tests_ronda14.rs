@@ -1,6 +1,6 @@
 use super::*;
 use crate::media::test_dir::TestDir;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::test_support::*;
 use async_trait::async_trait;
 use std::process::{Command, Stdio};

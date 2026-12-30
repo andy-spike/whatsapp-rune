@@ -165,15 +165,16 @@ fn load_staging_state(conn: &Connection, key: &StagedHistoryKey) -> Result<Stagi
     })
 }
 
-pub(super) fn stage_history_notification(
-    store: &SqliteChatStore,
-    key: &StagedHistoryKey,
-    meta: &StagedHistoryMeta,
-    notification: &[u8],
-    created_at: i64,
-) -> Result<()> {
-    let hash = sha256_hex(notification);
-    store.with_tx(|tx| {
+impl SqliteChatStore {
+    pub fn stage_history_notification(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        notification: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        let hash = sha256_hex(notification);
+        self.with_tx(|tx| {
         let state = load_staging_state(tx, key)?;
         let (_, effect) = transition(
             state,
@@ -222,15 +223,15 @@ pub(super) fn stage_history_notification(
     })
 }
 
-pub(super) fn stage_history_chunk(
-    store: &SqliteChatStore,
-    key: &StagedHistoryKey,
-    meta: &StagedHistoryMeta,
-    compressed: &[u8],
-    created_at: i64,
-) -> Result<()> {
-    let hash = sha256_hex(compressed);
-    store.with_tx(|tx| {
+    pub fn stage_history_chunk(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        compressed: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        let hash = sha256_hex(compressed);
+        self.with_tx(|tx| {
         let state = load_staging_state(tx, key)?;
         let (_, effect) = transition(
             state,
@@ -293,11 +294,8 @@ pub(super) fn stage_history_chunk(
     })
 }
 
-pub(super) fn mark_staged_history_ingested_by_hash(
-    store: &SqliteChatStore,
-    compressed_hash: &str,
-) -> Result<usize> {
-    let updated = store.conn().execute(
+    pub fn mark_staged_history_ingested_by_hash(&self, compressed_hash: &str) -> Result<usize> {
+        let updated = self.conn().execute(
         "UPDATE history_sync_staging
          SET ingested = 1, notification = NULL, compressed = NULL
          WHERE compressed_hash = ?1 AND ingested = 0",
@@ -306,11 +304,8 @@ pub(super) fn mark_staged_history_ingested_by_hash(
     Ok(updated)
 }
 
-pub(super) fn mark_staged_history_ingested_by_key(
-    store: &SqliteChatStore,
-    key: &StagedHistoryKey,
-) -> Result<bool> {
-    store.with_tx(|tx| {
+    pub fn mark_staged_history_ingested_by_key(&self, key: &StagedHistoryKey) -> Result<bool> {
+        self.with_tx(|tx| {
         let state = load_staging_state(tx, key)?;
         let (_, effect) = transition(state, StagingEvent::Ingest)?;
         match effect {
@@ -331,10 +326,8 @@ pub(super) fn mark_staged_history_ingested_by_key(
     })
 }
 
-pub(super) fn list_pending_staged_history_chunks(
-    store: &SqliteChatStore,
-) -> Result<Vec<StagedHistoryChunk>> {
-    let conn = store.read_conn();
+    pub fn list_pending_staged_history_chunks(&self) -> Result<Vec<StagedHistoryChunk>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT chat, sender, id, sync_type, chunk_order, progress, session_id, compressed
          FROM history_sync_staging
@@ -360,11 +353,11 @@ pub(super) fn list_pending_staged_history_chunks(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn list_pending_staged_history_notifications(
-    store: &SqliteChatStore,
-    created_before: i64,
-) -> Result<Vec<StagedHistoryNotification>> {
-    let conn = store.read_conn();
+    pub fn list_pending_staged_history_notifications(
+        &self,
+        created_before: i64,
+    ) -> Result<Vec<StagedHistoryNotification>> {
+        let conn = self.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT chat, sender, id, notification, created_at
          FROM history_sync_staging
@@ -384,6 +377,7 @@ pub(super) fn list_pending_staged_history_notifications(
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
 }
 
 #[cfg(test)]

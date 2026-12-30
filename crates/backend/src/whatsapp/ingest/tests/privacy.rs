@@ -389,7 +389,7 @@ fn history_sync_for(chat: &str, conv_ts: i64, msgs: Vec<wa::HistorySyncMsg>) -> 
 #[test]
 fn persistent_deleted_at_and_cleared_before_cutoffs_survive_restart() {
     use crate::bridge;
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
     use crate::whatsapp::core::Core;
 
     let root = std::env::temp_dir().join(format!(

@@ -1,6 +1,6 @@
 use super::*;
 use crate::bridge;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::SqliteChatStore;
 use crate::whatsapp::outgoing;
 use crate::whatsapp::test_support::*;
 use std::sync::Mutex;

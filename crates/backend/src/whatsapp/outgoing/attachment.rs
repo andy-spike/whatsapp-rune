@@ -734,7 +734,7 @@ pub fn media_message_fields_with_view_once(
 mod stage_tests {
     use super::*;
     use crate::media::test_dir::TestDir;
-    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::storage::SqliteChatStore;
 
     #[tokio::test]
     async fn stage_attachment_removes_cached_files_when_storage_fails() {

@@ -408,7 +408,9 @@ pub fn write_history_summary_locked(
         if conversation.mute_end_time.is_some() {
             summary.muted_until = convert::history_muted_until(conversation.mute_end_time);
         }
-        if let Some(expiration) = conversation.ephemeral_expiration {
+        if !existing_is_some {
+            summary.ephemeral_expiration = conversation.ephemeral_expiration.unwrap_or(0);
+        } else if let Some(expiration) = conversation.ephemeral_expiration {
             summary.ephemeral_expiration = expiration;
         }
         if let Some(locked) = conversation.locked {

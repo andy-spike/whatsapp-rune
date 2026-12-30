@@ -435,6 +435,7 @@ impl Core {
             }
         };
         let sticker_catalog = StickerCatalog::load(&media_cache_dir);
+        let default_disappearing_secs = settings.default_disappearing_secs;
         let core = Self {
             store,
             sink,
@@ -452,7 +453,10 @@ impl Core {
             server_clock: Mutex::new(ServerClockState::default()),
             settings: Mutex::new(settings),
             settings_load_error: Mutex::new(settings_load_error),
-            privacy: Mutex::default(),
+            privacy: Mutex::new(PrivacySettings {
+                default_disappearing_secs,
+                ..PrivacySettings::default()
+            }),
             lids: Mutex::new(lids),
             own: Mutex::default(),
             own_username: Mutex::default(),

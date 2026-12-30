@@ -313,6 +313,8 @@ pub struct AppSettings {
     pub call_favorite_contacts: Vec<String>,
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
+    #[serde(default)]
+    pub default_disappearing_secs: u32,
 }
 
 impl Default for AppSettings {
@@ -354,6 +356,7 @@ impl Default for AppSettings {
             status_archive_enabled: true,
             call_favorite_contacts: Vec::new(),
             check_for_updates: true,
+            default_disappearing_secs: 0,
         }
     }
 }
@@ -372,6 +375,7 @@ impl AppSettings {
         self.call_favorite_contacts.clear();
         self.keep_chats_archived = true;
         self.disable_link_previews = false;
+        self.default_disappearing_secs = 0;
     }
 
     pub fn notifications_paused(&self, now: i64) -> bool {

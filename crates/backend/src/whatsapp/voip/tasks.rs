@@ -46,7 +46,7 @@ pub(super) async fn start_outgoing_call_task(
     }
     let source = media.bridge().source();
     let sink = media.bridge().sink();
-    let started_at = now();
+    let started_at = core.effective_now();
     let started = match (is_group, media.video()) {
         (true, Some(io)) => {
             client
@@ -264,7 +264,7 @@ pub(super) async fn accept_call_task(
     }
     let source = media.bridge().source();
     let sink = media.bridge().sink();
-    let started_at = now();
+    let started_at = core.effective_now();
     let started = {
         let voip = client.voip();
         let builder = voip.accept(&incoming).audio_opus(source, sink);
@@ -368,7 +368,7 @@ pub(super) async fn join_call_link_task(
     }
     let source = media.bridge().source();
     let sink = media.bridge().sink();
-    let started_at = now();
+    let started_at = core.effective_now();
     let media_kind = if is_video {
         CallLinkMedia::Video
     } else {

@@ -245,6 +245,7 @@ impl Core {
         };
         match loaded {
             Ok(settings) => {
+                lock(&self.privacy).default_disappearing_secs = settings.default_disappearing_secs;
                 self.emit(BackendEvent::SettingsLoaded(settings));
                 Ok(())
             }
@@ -298,6 +299,26 @@ impl Core {
 
     pub fn set_privacy_settings(&self, settings: PrivacySettings) {
         *lock(&self.privacy) = settings;
+    }
+
+    pub fn default_disappearing_secs(&self) -> u32 {
+        lock(&self.privacy).default_disappearing_secs
+    }
+
+    pub fn set_default_disappearing_secs(&self, secs: u32) {
+        let next = {
+            let mut privacy = lock(&self.privacy);
+            privacy.default_disappearing_secs = secs;
+            privacy.clone()
+        };
+        self.update_settings(|s| {
+            if s.default_disappearing_secs == secs {
+                return false;
+            }
+            s.default_disappearing_secs = secs;
+            true
+        });
+        self.emit(BackendEvent::PrivacySettingsLoaded(next));
     }
 
     pub fn own(&self) -> Own {

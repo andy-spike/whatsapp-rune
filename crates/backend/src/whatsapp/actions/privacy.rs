@@ -198,10 +198,7 @@ pub async fn set_default_disappearing_timer(
     };
     match client.set_default_disappearing_mode(secs).await {
         Ok(()) => {
-            let mut next = core.privacy_settings();
-            next.default_disappearing_secs = secs;
-            core.set_privacy_settings(next.clone());
-            core.emit(BackendEvent::PrivacySettingsLoaded(next));
+            core.set_default_disappearing_secs(secs);
             core.emit(BackendEvent::Toast {
                 message: if secs == 0 {
                     "Default disappearing messages turned off".to_owned()

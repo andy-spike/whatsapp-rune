@@ -358,8 +358,15 @@ pub(super) fn ingest_new_message(
     }
     let (new, summary) =
         core.insert_message_with_chat(new, raw_bytes.as_deref(), false, |summary, saved| {
+            let is_newest = saved.timestamp >= summary.last_message_ts;
+            if !group
+                && is_newest
+                && matches!(saved.ephemeral_expiration, 86_400 | 604_800 | 7_776_000)
+            {
+                summary.ephemeral_expiration = saved.ephemeral_expiration;
+            }
             if from_me {
-                if saved.timestamp >= summary.last_message_ts {
+                if is_newest {
                     set_last(summary, saved);
                     summary.unread_count = 0;
                 } else if summary.unread_count > 0 {
@@ -376,7 +383,7 @@ pub(super) fn ingest_new_message(
                 if already_read {
                     saved.receipt = ReceiptState::Read;
                 }
-                if saved.timestamp >= summary.last_message_ts {
+                if is_newest {
                     set_last(summary, saved);
                 }
                 if !replacing_placeholder && (!recovered || recent_recovered) {

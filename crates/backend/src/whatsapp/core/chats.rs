@@ -300,16 +300,22 @@ impl Core {
             notify_for: Default::default(),
             pinned_messages: Vec::new(),
         };
-        if kind == crate::domain::ChatKind::Direct
-            && chat.ephemeral_expiration == 0
-            && let Some((duration, _)) = self
+        if kind == crate::domain::ChatKind::Direct && chat.ephemeral_expiration == 0 {
+            let own_default = {
+                let secs = self.default_disappearing_secs();
+                (secs > 0).then_some(secs)
+            };
+            let contact_default = self
                 .checked(
                     self.store
                         .get_contact_disappearing_default(&UserId::new(id.as_str())),
                 )
                 .flatten()
-        {
-            chat.ephemeral_expiration = duration;
+                .map(|(duration, _)| duration)
+                .filter(|&d| d > 0);
+            if let Some(duration) = own_default.or(contact_default) {
+                chat.ephemeral_expiration = duration;
+            }
         }
         if let Some(stored) = self
             .checked(self.store.get_deferred_chat_flags(id))

@@ -4,8 +4,8 @@ pub async fn joined_group(core: Arc<Core>, client: Arc<Client>, chat: ChatId, jo
     if !core.lacks_chat(&chat) {
         return;
     }
-    group_info(core.clone(), Some(client), chat.clone()).await;
     core.add_joined_group(&chat, None, joined_at);
+    group_info(core, Some(client), chat).await;
 }
 
 pub(crate) fn merge_contact_info_fields(

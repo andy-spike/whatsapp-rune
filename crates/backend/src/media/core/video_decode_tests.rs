@@ -298,3 +298,128 @@ fn video_prep_user_error_maps_missing_ffmpeg_clearly() {
         "Couldn't prepare the video for sending."
     );
 }
+
+fn inject_jpeg_comment(jpeg: &[u8], comment: &[u8]) -> Vec<u8> {
+    assert!(jpeg.len() >= 2 && jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+    let seg_len = (comment.len() + 2) as u16;
+    let mut out = Vec::with_capacity(jpeg.len() + comment.len() + 4);
+    out.extend_from_slice(&jpeg[..2]);
+    out.extend_from_slice(&[0xFF, 0xFE]);
+    out.extend_from_slice(&seg_len.to_be_bytes());
+    out.extend_from_slice(comment);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+fn synthesize_mp4_with_attached_pic(src: &Path, cover: &Path) -> bool {
+    let raw_cover = cover.with_extension("raw.jpg");
+    let cover_ok = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=32x32:d=1",
+            "-frames:v",
+            "1",
+            "-y",
+        ])
+        .arg(&raw_cover)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+        && raw_cover.is_file();
+    if !cover_ok {
+        return false;
+    }
+    let Ok(jpeg) = fs::read(&raw_cover) else {
+        return false;
+    };
+    if fs::write(cover, inject_jpeg_comment(&jpeg, b"CoverSecret")).is_err() {
+        return false;
+    }
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=16000:cl=mono",
+            "-i",
+        ])
+        .arg(cover)
+        .args([
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:v",
+            "-t",
+            "1",
+            "-shortest",
+            "-c:v:0",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            "-c:v:1",
+            "copy",
+            "-disposition:v:1",
+            "attached_pic",
+            "-metadata:s:v:1",
+            "comment=CoverTag",
+            "-y",
+        ])
+        .arg(src)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    status.is_ok_and(|s| s.success()) && src.is_file()
+}
+
+#[test]
+fn strip_video_metadata_drops_attached_pic_cover_art_with_metadata() {
+    let dir = TestDir::new();
+    let cover = dir.path().join("cover.jpg");
+    let src = dir.path().join("with_cover.mp4");
+    let dst = dir.path().join("stripped.mp4");
+    if !synthesize_mp4_with_attached_pic(&src, &cover) {
+        return;
+    }
+    let src_dump = ffprobe_dump(&src);
+    let src_bytes = fs::read(&src).expect("read src");
+    assert!(src_dump.contains("\"attached_pic\": 1"));
+    assert!(bytes_contain(&src_bytes, b"CoverSecret"));
+
+    strip_video_metadata(&src, &dst).expect("strip metadata");
+    let probe = probe_video(&dst).expect("probe stripped video");
+    assert_eq!((probe.width, probe.height), (64, 64));
+    assert!(probe.has_audio);
+
+    let dst_dump = ffprobe_dump(&dst);
+    let dst_json: serde_json::Value = serde_json::from_str(&dst_dump).expect("parse ffprobe json");
+    let video_streams: Vec<_> = dst_json["streams"]
+        .as_array()
+        .expect("streams array")
+        .iter()
+        .filter(|s| s["codec_type"] == "video")
+        .collect();
+    assert_eq!(video_streams.len(), 1);
+    assert_eq!(video_streams[0]["disposition"]["attached_pic"], 0);
+    assert!(!dst_dump.contains("CoverTag"));
+    let dst_bytes = fs::read(&dst).expect("read dst");
+    assert!(!bytes_contain(&dst_bytes, b"CoverSecret"));
+}

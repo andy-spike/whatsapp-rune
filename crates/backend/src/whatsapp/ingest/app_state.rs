@@ -549,10 +549,12 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
         Event::DisappearingModeChanged(update) => {
             let user = UserId::new(core.canonical(&update.from, None));
             let setting_ts = update.setting_timestamp.as_secs();
-            let _ = core.checked(
-                core.store
-                    .set_contact_disappearing_default(&user, update.duration, setting_ts),
-            );
+            let _ = core.checked(core.store.set_contact_disappearing_default(&user, update.duration, setting_ts));
+            if core.own().is(user.as_str())
+                && let Some((duration, _)) = core.checked(core.store.get_contact_disappearing_default(&user)).flatten()
+            {
+                core.set_default_disappearing_secs(duration);
+            }
         }
         Event::ClientExpirationChanged(update) => {
             tracing::warn!(expires_at = ?update.expires_at, withdrawn = update.withdrawn, version = ?update.version, "client build expiration changed");

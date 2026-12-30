@@ -180,7 +180,7 @@ pub fn strip_video_metadata(src: &Path, dst: &Path) -> std::result::Result<(), S
         .arg(&input)
         .args([
             "-map",
-            "0:v?",
+            "0:V?",
             "-map",
             "0:a?",
             "-c",

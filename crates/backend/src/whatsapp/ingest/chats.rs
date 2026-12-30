@@ -111,8 +111,13 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     let guard = super::core::lock(&core.writes);
     let chat = core.resolve_merged(chat);
     let chat = &chat;
+    let cutoff_at = if core.has_server_clock() {
+        at.min(core.effective_now())
+    } else {
+        at
+    };
     let Some(mut summary) = core.get_chat(chat) else {
-        record_history_cutoff(core, chat, at, keep_row);
+        record_history_cutoff(core, chat, cutoff_at, keep_row);
         return;
     };
     let Some((_cleared, mut redacted_quotes)) = core.checked(
@@ -121,7 +126,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     ) else {
         return;
     };
-    record_history_cutoff(core, chat, at, keep_row);
+    record_history_cutoff(core, chat, cutoff_at, keep_row);
     let Some(remaining_page) = core.checked(core.store.list_messages(chat, None, 51)) else {
         drop(guard);
         emit_redacted_quotes(core, redacted_quotes, None);

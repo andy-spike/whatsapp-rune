@@ -345,7 +345,12 @@ fn startup_housekeeping_finishes_pending_wipe_and_clears_flag() {
     let tmp_file = tmp_dir.join("chunk.bin");
     std::fs::write(&tmp_file, b"tmp").unwrap();
 
-    store.set_wipe_pending(true).unwrap();
+    store
+        .set_wipe_flags(crate::storage::WipeFlags {
+            wipe_media: true,
+            ..Default::default()
+        })
+        .unwrap();
     startup_housekeeping(&core);
 
     assert!(!media_file.exists());
@@ -364,7 +369,7 @@ fn startup_housekeeping_finishes_pending_wipe_and_clears_flag() {
             0o700
         );
     }
-    assert!(!store.get_wipe_pending().unwrap());
+    assert!(!store.get_wipe_flags().unwrap().wipe_media);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -409,7 +414,8 @@ fn finish_pending_wipe_before_init_respects_wipe_session_and_sanitizes_settings(
     };
     store.save_settings(&dirty).unwrap();
     store.clear_account_data().unwrap();
-    assert_eq!(store.get_wipe_state().unwrap(), (true, true));
+    let flags = store.get_wipe_flags().unwrap();
+    assert_eq!((flags.wipe_media, flags.wipe_session), (true, true));
     let conn = rusqlite::Connection::open(&app_db).unwrap();
     conn.execute(
         "INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?1)",
@@ -440,7 +446,7 @@ fn finish_pending_wipe_before_init_respects_wipe_session_and_sanitizes_settings(
     assert_eq!(loaded.chat_lock_failed_attempts, 0);
     assert_eq!(loaded.chat_lock_lockout_until, 0);
     assert!(!loaded.notification_sound);
-    assert_eq!(store.get_wipe_state().unwrap(), (false, false));
+    assert!(!store.get_wipe_flags().unwrap().any());
 
     for suffix in ["", "-wal", "-shm"] {
         let mut file = session_db.as_os_str().to_owned();
@@ -451,7 +457,8 @@ fn finish_pending_wipe_before_init_respects_wipe_session_and_sanitizes_settings(
     std::fs::write(StickerCatalog::file_path(&cache), b"{\"entries\":[]}").unwrap();
     store.save_settings(&dirty).unwrap();
     store.clear_account_data_keeping_session().unwrap();
-    assert_eq!(store.get_wipe_state().unwrap(), (true, false));
+    let flags = store.get_wipe_flags().unwrap();
+    assert_eq!((flags.wipe_media, flags.wipe_session), (true, false));
 
     core::finish_pending_wipe_before_init(store.as_ref(), &cache, &session_db);
 
@@ -466,7 +473,7 @@ fn finish_pending_wipe_before_init_respects_wipe_session_and_sanitizes_settings(
     assert_eq!(loaded.app_lock_hash, None);
     assert_eq!(loaded.chat_lock_failed_attempts, 0);
     assert_eq!(loaded.chat_lock_lockout_until, 0);
-    assert_eq!(store.get_wipe_state().unwrap(), (false, false));
+    assert!(!store.get_wipe_flags().unwrap().any());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

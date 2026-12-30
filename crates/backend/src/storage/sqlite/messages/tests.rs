@@ -69,7 +69,7 @@ fn upserts_never_undo_deletes_edits_stars_or_downgrade_content() {
     let mut original = text("1", 1, "hello");
     original.starred = true;
     store.upsert_message(&original).unwrap();
-    assert!(store.update_body(&c(), &m("1"), "edited").unwrap());
+    assert!(store.update_body(&c(), &m("1"), "edited", None, 0).unwrap());
     let mut stale = text("1", 1, "hello");
     stale.starred = false;
     store.upsert_message(&stale).unwrap();
@@ -106,27 +106,27 @@ fn edits_and_deletes_follow_the_index() {
     store.upsert_message(&text("2", 1, "banana")).unwrap();
     store.upsert_message(&image("3", "banana")).unwrap();
 
-    assert!(store.update_body(&c(), &m("1"), "cherry").unwrap());
-    assert!(store.update_body(&c(), &m("3"), "mango").unwrap());
+    assert!(store.update_body(&c(), &m("1"), "cherry", None, 0).unwrap());
+    assert!(store.update_body(&c(), &m("3"), "mango", None, 0).unwrap());
     assert!(hits(&store, "apple").is_empty());
     assert_eq!(hits(&store, "cherry"), ["1"]);
     assert_eq!(hits(&store, "mango"), ["3"]);
     let edited = store.get_message(&c(), &m("1")).unwrap().unwrap();
     assert!(edited.edited);
     assert_eq!(edited.kind, MessageKind::Text("cherry".into()));
-    assert!(!store.update_body(&c(), &m("none"), "x").unwrap());
+    assert!(!store.update_body(&c(), &m("none"), "x", None, 0).unwrap());
 
     assert!(store.mark_deleted(&c(), &m("1")).unwrap());
     assert!(hits(&store, "cherry").is_empty());
     let tombstone = store.get_message(&c(), &m("1")).unwrap().unwrap();
     assert!(tombstone.deleted);
-    store.update_body(&c(), &m("1"), "cherry").unwrap();
+    store.update_body(&c(), &m("1"), "cherry", None, 0).unwrap();
     store.upsert_message(&tombstone).unwrap();
     assert!(hits(&store, "cherry").is_empty());
     assert!(!store.mark_deleted(&c(), &m("none")).unwrap());
 
-    assert!(store.delete_message(&c(), &m("2")).unwrap());
-    assert!(!store.delete_message(&c(), &m("2")).unwrap());
+    assert!(store.delete_message(&c(), &m("2")).unwrap().0);
+    assert!(!store.delete_message(&c(), &m("2")).unwrap().0);
     assert!(hits(&store, "banana").is_empty());
     assert_eq!(count(&store, "messages_fts"), 1);
 }
@@ -211,6 +211,7 @@ fn get_messages_by_ids_and_commit_history_conversation_are_atomic_and_complete()
             &[incoming, wire_msg],
             &[(m("incoming"), raw_bytes.clone())],
             &[(m("wired"), "999@lid".to_owned())],
+            &[],
         )
         .unwrap();
     assert_eq!(changed.len(), 3);
@@ -396,7 +397,7 @@ fn live_same_second_ties_follow_insertion_order_and_resave_keeps_seq() {
     assert_eq!(saved.seq, 1);
     assert!(saved.starred);
 
-    assert!(store.delete_message(&c(), &m("m-b")).unwrap());
+    assert!(store.delete_message(&c(), &m("m-b")).unwrap().0);
     let mut next = text("m-d", 100, "m-d");
     next.outgoing = false;
     store.upsert_message(&next).unwrap();
@@ -554,8 +555,8 @@ fn merge_upsert_preserves_downloading_ready_media_and_outgoing_timestamp() {
 fn out_of_order_edits_and_reactions_respect_timestamps_and_tombstones() {
     let store = store();
     store.upsert_message(&text("e1", 10, "orig")).unwrap();
-    assert!(store.update_body_at(&c(), &m("e1"), "second", 200).unwrap());
-    assert!(!store.update_body_at(&c(), &m("e1"), "first", 150).unwrap());
+    assert!(store.update_body(&c(), &m("e1"), "second", None, 200).unwrap());
+    assert!(!store.update_body(&c(), &m("e1"), "first", None, 150).unwrap());
     assert_eq!(
         store.get_message(&c(), &m("e1")).unwrap().unwrap().kind,
         MessageKind::Text("second".into())
@@ -612,10 +613,10 @@ fn delete_message_queues_unreferenced_media_and_sticker_sounds() {
     });
     store.upsert_messages(&[shared, shared2, sticker]).unwrap();
 
-    assert!(store.delete_message(&c(), &m("shared1")).unwrap());
+    assert!(store.delete_message(&c(), &m("shared1")).unwrap().0);
     assert!(store.pending_file_deletes().unwrap().is_empty());
 
-    assert!(store.delete_message(&c(), &m("stk")).unwrap());
+    assert!(store.delete_message(&c(), &m("stk")).unwrap().0);
     let queued: Vec<String> = store
         .pending_file_deletes()
         .unwrap()
@@ -639,7 +640,7 @@ fn commit_history_with_secrets_scrub_deleted_and_ephemeral_hydration() {
     hist.ephemeral_start = 40;
     let secret = vec![0xABu8; 32];
     store
-        .commit_history_conversation_with_secrets(
+        .commit_history_conversation(
             &cid,
             &[],
             &[hist],
@@ -671,8 +672,8 @@ fn commit_history_with_secrets_scrub_deleted_and_ephemeral_hydration() {
     store.set_raw_message(&cid, &m("d1"), b"raw1").unwrap();
     store.set_raw_message(&cid, &m("d2"), b"raw2").unwrap();
 
-    assert!(!store.scrub_deleted_message(&cid, &m("h1")).unwrap());
-    assert!(store.scrub_deleted_message(&cid, &m("d1")).unwrap());
+    assert!(!store.scrub_deleted_message(&cid, &m("h1")).unwrap().0);
+    assert!(store.scrub_deleted_message(&cid, &m("d1")).unwrap().0);
     let scrubbed = store.get_message(&cid, &m("d1")).unwrap().unwrap();
     assert_eq!(scrubbed.kind, MessageKind::Text(String::new()));
     assert!(scrubbed.link_preview.is_none());
@@ -700,7 +701,7 @@ fn restore_message_body_rolls_back_edited_flag_timestamp_and_fts() {
     let store = store();
     store.upsert_chat(&chat("c", 10)).unwrap();
     store.upsert_message(&text("m1", 10, "original body")).unwrap();
-    assert!(store.update_body_at(&c(), &m("m1"), "bad edit", 500).unwrap());
+    assert!(store.update_body(&c(), &m("m1"), "bad edit", None, 500).unwrap());
     assert_eq!(hits(&store, "original"), Vec::<String>::new());
     assert_eq!(hits(&store, "bad"), vec!["m1"]);
     assert_eq!(store.get_message_edited_at(&c(), &m("m1")).unwrap(), Some(500));

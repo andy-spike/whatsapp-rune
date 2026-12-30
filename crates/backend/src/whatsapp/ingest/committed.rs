@@ -224,7 +224,7 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
     };
     let chat = core.resolve_merged(&chat);
     let id = MessageId::new(info.id.as_str());
-    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true) {
+    if core.checked(core.store.has_deleted_message_tombstone(&chat, &id)) == Some(true) {
         return;
     }
     if core

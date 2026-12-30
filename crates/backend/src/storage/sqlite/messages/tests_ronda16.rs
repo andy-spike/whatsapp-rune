@@ -249,7 +249,7 @@ fn assert_h1_local_deletes_on(store: &SqliteChatStore) {
         .save_draft(&c2, &make_draft("d2", Some(make_quote("v1", "secret-del-one", Some(&c1.0), None)), 2))
         .unwrap();
 
-    let (deleted, mut redacted) = store.delete_message_collecting_quotes(&c1, &m("v1")).unwrap();
+    let (deleted, mut redacted) = store.delete_message(&c1, &m("v1")).unwrap();
     assert!(deleted);
     redacted.sort();
     assert_eq!(redacted, vec![(c1.clone(), m("q-same")), (c2.clone(), m("q-cross"))]);
@@ -273,7 +273,7 @@ fn assert_h1_local_deletes_on(store: &SqliteChatStore) {
         .save_draft(&c1, &make_draft("d-clear", Some(make_quote("v-clear", "secret-clear-victim", None, Some("/t/dc.jpg"))), 3))
         .unwrap();
     let (cleared, mut clear_redacted) = store
-        .clear_messages_before_collecting_quotes(&c1, 100, false)
+        .clear_messages_before(&c1, 100, false)
         .unwrap();
     assert_eq!(cleared, 3);
     clear_redacted.sort();
@@ -288,7 +288,7 @@ fn assert_h1_local_deletes_on(store: &SqliteChatStore) {
     store
         .save_draft(&c2, &make_draft("d-chat", Some(make_quote("c1-del", "secret-chat-del", Some(&c1.0), Some("/t/dcc.jpg"))), 4))
         .unwrap();
-    let (chat_deleted, chat_redacted) = store.delete_chat_collecting_quotes(&c1).unwrap();
+    let (chat_deleted, chat_redacted) = store.delete_chat(&c1).unwrap();
     assert!(chat_deleted);
     assert_eq!(chat_redacted, vec![(c2.clone(), m("q-cross-chat"))]);
     let cross_chat_q = store.get_message(&c2, &m("q-cross-chat")).unwrap().unwrap().reply_to.unwrap();
@@ -374,7 +374,7 @@ fn assert_h4_merge_on(store: &SqliteChatStore, now: i64) {
     tomb_target.ephemeral_start = 100;
     store.upsert_message(&tomb_target).unwrap();
     let (removed, _) = store
-        .delete_expired_message_collecting_quotes(&into, &m("exp-tomb"), &[], now)
+        .delete_expired_message(&into, &m("exp-tomb"), &[], now)
         .unwrap();
     assert!(removed);
 

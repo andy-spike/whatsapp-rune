@@ -23,7 +23,12 @@ fn migrate_v44_to_v45_adds_wipe_session_and_chat_history_cutoffs_idempotently() 
             })
             .unwrap();
         store.set_app_state_needs_resync(true).unwrap();
-        store.set_wipe_pending(true).unwrap();
+        store
+            .set_wipe_flags(crate::storage::WipeFlags {
+                wipe_media: true,
+                ..Default::default()
+            })
+            .unwrap();
         store
             .conn()
             .execute_batch(
@@ -61,14 +66,17 @@ fn migrate_v44_to_v45_adds_wipe_session_and_chat_history_cutoffs_idempotently() 
         migrate_v44_to_v45(&tx).unwrap();
         tx.commit().unwrap();
     }
-    assert_eq!(reopened.get_wipe_state().unwrap(), (true, false));
+    let flags = reopened.get_wipe_flags().unwrap();
+    assert_eq!((flags.wipe_media, flags.wipe_session), (true, false));
     assert!(reopened.get_app_state_needs_resync().unwrap());
     assert_eq!(
         reopened.get_account_owner().unwrap().unwrap().pn.as_deref(),
         Some("1555@s.whatsapp.net")
     );
-    reopened.set_wipe_pending(false).unwrap();
-    assert_eq!(reopened.get_wipe_state().unwrap(), (false, false));
+    reopened
+        .set_wipe_flags(crate::storage::WipeFlags::default())
+        .unwrap();
+    assert!(!reopened.get_wipe_flags().unwrap().any());
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -105,8 +113,13 @@ fn chat_history_cutoffs_are_monotonic_merge_and_survive_delete_chat() {
     assert_eq!(store.get_chat_history_cutoff(&lid).unwrap(), None);
     assert_eq!(store.get_chat_history_cutoff(&pn).unwrap(), Some((200, 250)));
 
-    assert!(store.delete_chat(&pn).unwrap());
-    assert_eq!(store.get_pending_scheduled_reveal("del-rev").unwrap(), None);
+    assert!(store.delete_chat(&pn).unwrap().0);
+    assert_eq!(
+        store
+            .get_pending_scheduled_reveal_for_chat(&pn, "del-rev")
+            .unwrap(),
+        None
+    );
     assert_eq!(store.get_chat_history_cutoff(&pn).unwrap(), Some((200, 250)));
 }
 
@@ -324,7 +337,7 @@ fn clear_account_data_empties_tables_sanitizes_settings_and_tracks_wipe_session(
         created_at: 16,
     })
     .unwrap();
-    db.add_pending_read_receipt(&chat_id, Some("u@lid"), &["m1".into()], 16)
+    db.add_pending_read_receipt(&chat_id, Some("u@lid"), &["m1".into()], None, 16)
         .unwrap();
     db.add_pending_unread_mark(&chat_id, 16).unwrap();
     db.set_chat_cleared_before(&chat_id, 100).unwrap();
@@ -442,10 +455,11 @@ fn clear_account_data_empties_tables_sanitizes_settings_and_tracks_wipe_session(
     assert!(!sanitized.disable_link_previews);
 
     assert_eq!(db.get_account_owner().unwrap(), None);
-    assert!(db.get_wipe_pending().unwrap());
-    assert_eq!(db.get_wipe_state().unwrap(), (true, true));
-    db.set_wipe_pending(false).unwrap();
-    assert_eq!(db.get_wipe_state().unwrap(), (false, false));
+    let flags = db.get_wipe_flags().unwrap();
+    assert!(flags.wipe_media && flags.wipe_session);
+    db.set_wipe_flags(crate::storage::WipeFlags::default())
+        .unwrap();
+    assert!(!db.get_wipe_flags().unwrap().any());
 
     db.conn()
         .execute(
@@ -454,10 +468,12 @@ fn clear_account_data_empties_tables_sanitizes_settings_and_tracks_wipe_session(
         )
         .unwrap();
     db.clear_account_data_keeping_session().unwrap();
-    assert_eq!(db.get_wipe_state().unwrap(), (true, false));
+    let flags = db.get_wipe_flags().unwrap();
+    assert!(flags.wipe_media && !flags.wipe_session);
     assert_eq!(db.load_settings().unwrap(), AppSettings::default());
-    db.set_wipe_pending(false).unwrap();
-    assert_eq!(db.get_wipe_state().unwrap(), (false, false));
+    db.set_wipe_flags(crate::storage::WipeFlags::default())
+        .unwrap();
+    assert!(!db.get_wipe_flags().unwrap().any());
 }
 
 #[test]

@@ -193,7 +193,7 @@ pub(super) fn ingest_new_message(
     let group = source.chat.is_group();
     let from_me = author.from_me;
     let chat = core.resolve_merged(chat);
-    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true)
+    if core.checked(core.store.has_deleted_message_tombstone(&chat, &id)) == Some(true)
         || core.checked(core.store.has_expired_message_tombstone(&chat, &id)) == Some(true)
     {
         return None;

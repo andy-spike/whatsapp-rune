@@ -433,7 +433,7 @@ pub fn sync_call_to_chat_message(core: &Core, record: &CallRecord, allow_create_
         return;
     }
     let id = MessageId::new(format!("call:{}", record.call_id));
-    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true) {
+    if core.checked(core.store.has_deleted_message_tombstone(&chat, &id)) == Some(true) {
         return;
     }
     if record.started_at > 0

@@ -159,7 +159,7 @@ fn scheduled_envelopes_reveals_and_pending_mutations_are_non_destructive_on_fail
                 .build(),
         )),
     );
-    assert!(store.get_incoming_scheduled_envelope("rk-bad").unwrap().is_some());
+    assert!(store.get_incoming_scheduled_envelope_for_chat(&chat, "rk-bad").unwrap().is_some());
 
     store
         .save_pending_scheduled_reveal(&PendingScheduledReveal {
@@ -182,7 +182,7 @@ fn scheduled_envelopes_reveals_and_pending_mutations_are_non_destructive_on_fail
         250,
         bad_env_msg,
     );
-    assert!(store.get_pending_scheduled_reveal("rk-bad-env").unwrap().is_some());
+    assert!(store.get_pending_scheduled_reveal_for_chat(&chat, "rk-bad-env").unwrap().is_some());
 
     let msg = make_text_item(&chat, "PM1", 100, false, "hello");
     store.upsert_chat(&core.blank_chat(&chat)).unwrap();
@@ -288,7 +288,7 @@ fn deferred_flags_survive_history_apply_state_and_revealed_envelope_announces_co
         }))
         .build();
     ingest::persist_batch(&core, std::slice::from_ref(&inbound));
-    assert!(store.get_pending_scheduled_reveal("rk-commit").unwrap().is_none());
+    assert!(store.get_pending_scheduled_reveal_for_chat(&chat, "rk-commit").unwrap().is_none());
     let committed_event = Event::Messages(
         MessageBatch::builder()
             .messages(Arc::from(vec![inbound.clone()]))

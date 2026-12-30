@@ -24,7 +24,12 @@ async fn h2_connect_with_failing_pending_wipe_does_not_start_session() {
     let cache = dir.join("cache");
     std::fs::write(&cache, b"not-a-dir").unwrap();
     let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
-    store.set_wipe_pending(true).unwrap();
+    store
+        .set_wipe_flags(crate::storage::WipeFlags {
+            wipe_media: true,
+            ..Default::default()
+        })
+        .unwrap();
 
     let (app, bridge_worker) = bridge::channel(None);
     let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), cache));
@@ -86,7 +91,12 @@ async fn h2_connect_completes_wipe_and_emits_logged_out_before_session_starts() 
     let cache = dir.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
     let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
-    store.set_wipe_pending(true).unwrap();
+    store
+        .set_wipe_flags(crate::storage::WipeFlags {
+            wipe_media: true,
+            ..Default::default()
+        })
+        .unwrap();
 
     let (app, bridge_worker) = bridge::channel(None);
     let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), cache));
@@ -569,7 +579,7 @@ fn neon_h6_scrub_opened_view_once_on_shutdown_deletes_plaintext_file() {
         })
         .unwrap();
     store.set_raw_message(&chat, &id, b"raw-secret").unwrap();
-    assert!(store.mark_view_once_opened(&chat, &id).unwrap());
+    assert!(store.mark_view_once_opened(&chat, &id).unwrap().0);
     assert!(media_file.exists());
     assert_eq!(store.get_raw_message(&chat, &id).unwrap(), None);
 

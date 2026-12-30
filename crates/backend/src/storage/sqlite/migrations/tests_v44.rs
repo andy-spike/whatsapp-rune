@@ -103,7 +103,7 @@ fn migrate_v43_to_v44_adds_wipe_pending_removes_view_once_fts_and_strips_opened_
             .unwrap();
         assert_eq!(vo_fts_rows, 0);
     }
-    assert!(!reopened.get_wipe_pending().unwrap());
+    assert!(!reopened.get_wipe_flags().unwrap().wipe_media);
     assert!(reopened.get_app_state_needs_resync().unwrap());
     assert_eq!(
         reopened.get_account_owner().unwrap().unwrap().pn.as_deref(),
@@ -130,7 +130,7 @@ fn migrate_v43_to_v44_adds_wipe_pending_removes_view_once_fts_and_strips_opened_
     drop(reopened);
 
     let again = SqliteChatStore::open(&path).unwrap();
-    assert!(!again.get_wipe_pending().unwrap());
+    assert!(!again.get_wipe_flags().unwrap().wipe_media);
     drop(again);
     std::fs::remove_dir_all(&dir).unwrap();
 }

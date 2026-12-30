@@ -361,9 +361,9 @@ fn opus_l6_update_message_kind_ignores_deleted_rows() {
     let store = store();
     store.upsert_chat(&chat("c", 10)).unwrap();
     store.upsert_message(&text("m1", 10, "secret")).unwrap();
-    assert!(!store.scrub_deleted_message(&c(), &m("m1")).unwrap());
+    assert!(!store.scrub_deleted_message(&c(), &m("m1")).unwrap().0);
     assert!(store.mark_deleted(&c(), &m("m1")).unwrap());
-    assert!(store.scrub_deleted_message(&c(), &m("m1")).unwrap());
+    assert!(store.scrub_deleted_message(&c(), &m("m1")).unwrap().0);
     assert!(
         !store
             .update_message_kind(&c(), &m("m1"), &MessageKind::Text("resurrected".into()))

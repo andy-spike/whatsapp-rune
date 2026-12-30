@@ -99,7 +99,7 @@ fn merge_chat_moves_and_merges_message_receipts_and_delete_clears_them() {
         .unwrap();
     assert_eq!(source_count, 0);
 
-    assert!(store.delete_chat(&pn).unwrap());
+    assert!(store.delete_chat(&pn).unwrap().0);
     assert_eq!(count(&store, "message_receipts"), 0);
 }
 #[test]
@@ -717,7 +717,7 @@ fn orphan_lid_merge_migrates_aux_tables_contacts_status_and_group_remaps() {
         reveal_key_id: "r1".into(), chat_id: Some(lid.clone()), reveal_key: vec![8],
         scheduled_at: Some(2), created_at: 1,
     }).unwrap();
-    store.add_pending_read_receipt(&lid, Some(lid.as_str()), &["x".into()], 1).unwrap();
+    store.add_pending_read_receipt(&lid, Some(lid.as_str()), &["x".into()], None, 1).unwrap();
     store.add_pending_unread_mark(&lid, 5).unwrap();
     store.upsert_community_comment(&CommentItem {
         id: m("cm1"), chat_id: lid.clone(), parent_message_id: m("p1"),
@@ -752,8 +752,8 @@ fn orphan_lid_merge_migrates_aux_tables_contacts_status_and_group_remaps() {
     let (refreshed, moved) = store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
     assert!(!moved && refreshed.favorite && refreshed.pinned);
     assert_eq!(refreshed.label_ids, vec!["vip".to_owned()]);
-    assert_eq!(store.take_incoming_scheduled_envelope("e1").unwrap().unwrap().chat_id, pn);
-    assert_eq!(store.take_pending_scheduled_reveal("r1").unwrap().unwrap().chat_id, Some(pn.clone()));
+    assert_eq!(store.get_incoming_scheduled_envelope_for_chat(&pn, "e1").unwrap().unwrap().chat_id, pn);
+    assert_eq!(store.get_pending_scheduled_reveal_for_chat(&pn, "r1").unwrap().unwrap().chat_id, Some(pn.clone()));
     assert_eq!(store.list_pending_read_receipts().unwrap()[0].chat_id, pn);
     assert_eq!(store.list_pending_unread_marks().unwrap(), vec![pn.clone()]);
     assert_eq!(store.list_community_comments(&pn, &m("p1")).unwrap()[0].sender_id, pn_user);

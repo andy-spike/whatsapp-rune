@@ -97,17 +97,6 @@ impl SqliteChatStore {
         id: &MessageId,
         files: &[PendingDeleteFile],
         now: i64,
-    ) -> Result<bool> {
-        self.delete_expired_message_collecting_quotes(chat, id, files, now)
-            .map(|(deleted, _)| deleted)
-    }
-
-    pub fn delete_expired_message_collecting_quotes(
-        &self,
-        chat: &ChatId,
-        id: &MessageId,
-        files: &[PendingDeleteFile],
-        now: i64,
     ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         let start = expiry_start_sql("");
         let deadline = expiry_deadline_sql("");

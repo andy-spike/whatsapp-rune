@@ -7,7 +7,7 @@ pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
             let (chat, updated) = {
                 let _guard = lock(&core.writes);
                 let chat = core.resolve_merged(&chat);
-                let updated = core.checked(core.store.update_body_and_mentions_at(&chat, &id, &new_body, &new_mentions, edited_at)) == Some(true);
+                let updated = core.checked(core.store.update_body(&chat, &id, &new_body, Some(&new_mentions), edited_at)) == Some(true);
                 if updated {
                     let _ = core.checked(core.store.set_raw_message(&chat, &id, &new_raw));
                 }
@@ -23,7 +23,7 @@ pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
                 let chat = core.resolve_merged(&chat);
                 let updated = core.checked(core.store.mark_deleted(&chat, &id)) == Some(true);
                 let (scrubbed, redacted_quotes) = core
-                    .checked(core.store.scrub_deleted_message_collecting_quotes(&chat, &id))
+                    .checked(core.store.scrub_deleted_message(&chat, &id))
                     .unwrap_or((false, Vec::new()));
                 let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &id));
                 (chat, updated, scrubbed, redacted_quotes)
@@ -578,7 +578,7 @@ pub async fn delete_remote(
                 let (scrubbed, redacted_quotes) = core
                     .checked(
                         core.store
-                            .scrub_deleted_message_collecting_quotes(&fresh_chat, &id),
+                            .scrub_deleted_message(&fresh_chat, &id),
                     )
                     .unwrap_or((false, Vec::new()));
                 let _ = core.checked(

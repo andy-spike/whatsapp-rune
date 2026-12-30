@@ -438,7 +438,7 @@ fn l1_l2_tombstones_and_cutoffs_block_call_sync_and_undecryptable_placeholders()
         label_ids: Vec::new(),
     }).unwrap();
     store.delete_message(&chat, &call_msg_id).unwrap();
-    assert!(store.is_message_deleted_tombstone(&chat, &call_msg_id).unwrap());
+    assert!(store.has_deleted_message_tombstone(&chat, &call_msg_id).unwrap());
 
     let tomb_record = CallRecord {
         call_id: "CALL-TOMB".into(),

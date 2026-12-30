@@ -139,7 +139,7 @@ fn fts_secure_delete_and_clear_account_data_erase_tokens_from_disk() {
         assert!(before.windows(del_token.len()).any(|w| w == del_token));
         assert!(before.windows(wipe_token.len()).any(|w| w == wipe_token));
 
-        assert!(store.delete_message(&c(), &m("m1")).unwrap());
+        assert!(store.delete_message(&c(), &m("m1")).unwrap().0);
         store
             .conn()
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")

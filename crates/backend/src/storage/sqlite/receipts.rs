@@ -300,9 +300,9 @@ mod tests {
                 .record_message_receipt(&c(), &m(id), &user, ReceiptState::Delivered, false, 100)
                 .unwrap();
         }
-        assert_eq!(store.clear_messages_before(&c(), 10, true).unwrap(), 1);
+        assert_eq!(store.clear_messages_before(&c(), 10, true).unwrap().0, 1);
         assert_eq!(count(&store, "message_receipts"), 1);
-        assert!(store.delete_message(&c(), &m("new")).unwrap());
+        assert!(store.delete_message(&c(), &m("new")).unwrap().0);
         assert_eq!(count(&store, "message_receipts"), 0);
     }
     #[test]

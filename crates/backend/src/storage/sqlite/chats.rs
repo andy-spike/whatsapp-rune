@@ -89,11 +89,7 @@ impl SqliteChatStore {
         Ok(chats.pop())
     }
 
-    pub fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
-        self.delete_chat_collecting_quotes(chat).map(|(deleted, _)| deleted)
-    }
-
-    pub fn delete_chat_collecting_quotes(
+    pub fn delete_chat(
         &self,
         chat: &ChatId,
     ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
@@ -186,12 +182,7 @@ impl SqliteChatStore {
     })
 }
 
-    pub fn clear_messages_before(&self, chat: &ChatId, up_to_ts: i64, delete_starred: bool) -> Result<usize> {
-        self.clear_messages_before_collecting_quotes(chat, up_to_ts, delete_starred)
-            .map(|(count, _)| count)
-    }
-
-    pub fn clear_messages_before_collecting_quotes(
+    pub fn clear_messages_before(
         &self,
         chat: &ChatId,
         up_to_ts: i64,
@@ -543,7 +534,7 @@ mod tests {
             ReceiptState::Failed
         );
 
-        let removed = store.clear_messages_before(&cid, 200, false).unwrap();
+        let removed = store.clear_messages_before(&cid, 200, false).unwrap().0;
         assert_eq!(removed, 1);
         assert!(store.get_message(&cid, &m("m1")).unwrap().is_none());
         assert!(store.get_message(&cid, &m("m2")).unwrap().is_some());
@@ -623,8 +614,8 @@ mod tests {
         other.chat_id = ChatId::new("other");
         store.upsert_message(&other).unwrap();
 
-        assert!(store.delete_chat(&c()).unwrap());
-        assert!(!store.delete_chat(&c()).unwrap());
+        assert!(store.delete_chat(&c()).unwrap().0);
+        assert!(!store.delete_chat(&c()).unwrap().0);
         assert!(store.list_messages(&c(), None, 10).unwrap().is_empty());
         assert_eq!(count(&store, "message_reactions"), 0);
         assert_eq!(count(&store, "messages_fts"), 1);
@@ -653,7 +644,7 @@ mod tests {
         store
             .upsert_messages(&[m_old, m_shared, m_keep, m_other])
             .unwrap();
-        assert_eq!(store.clear_messages_before(&cid, 20, true).unwrap(), 2);
+        assert_eq!(store.clear_messages_before(&cid, 20, true).unwrap().0, 2);
         let queued: Vec<_> = store
             .pending_file_deletes()
             .unwrap()
@@ -689,7 +680,7 @@ mod tests {
             })
             .unwrap();
         store
-            .add_pending_read_receipt(&cid, None, &["m".into()], 1)
+            .add_pending_read_receipt(&cid, None, &["m".into()], None, 1)
             .unwrap();
         store.add_pending_unread_mark(&cid, 1).unwrap();
         store
@@ -716,7 +707,7 @@ mod tests {
                 1,
             )
             .unwrap();
-        assert!(store.delete_chat(&cid).unwrap());
+        assert!(store.delete_chat(&cid).unwrap().0);
         let queued: Vec<_> = store
             .pending_file_deletes()
             .unwrap()
@@ -727,7 +718,12 @@ mod tests {
         assert!(!queued.contains(&"/m/shared.jpg".to_owned()));
         assert!(!store.list_favorite_chat_ids().unwrap().contains(&cid));
         assert_eq!(store.get_deferred_chat_flags(&cid).unwrap(), None);
-        assert_eq!(store.take_incoming_scheduled_envelope("del-rk").unwrap(), None);
+        assert_eq!(
+            store
+                .get_incoming_scheduled_envelope_for_chat(&cid, "del-rk")
+                .unwrap(),
+            None
+        );
         assert!(store.list_pending_read_receipts().unwrap().is_empty());
         assert!(store.list_pending_unread_marks().unwrap().is_empty());
         assert!(store.list_community_comments(&cid, &m("dp")).unwrap().is_empty());

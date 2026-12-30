@@ -52,7 +52,7 @@ pub fn expire_messages(core: &Core) -> usize {
             let message = expired.message;
             let files = cached_files(core, &message);
             if let Some((true, quotes)) =
-                core.checked(core.store.delete_expired_message_collecting_quotes(
+                core.checked(core.store.delete_expired_message(
                     &message.chat_id,
                     &message.id,
                     &files,
@@ -629,7 +629,7 @@ mod tests {
                 label_ids: Vec::new(),
             })
             .unwrap();
-        assert_eq!(store.clear_messages_before(&chat, ts + 1, true).unwrap(), 1);
+        assert_eq!(store.clear_messages_before(&chat, ts + 1, true).unwrap().0, 1);
         assert_eq!(store.pending_file_deletes().unwrap().len(), 1);
 
         assert_eq!(retry_pending_file_deletes(&core), 0);

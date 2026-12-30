@@ -98,15 +98,15 @@ fn deleted_message_tombstones_lifecycle_merge_delete_chat_and_wipe() {
         .unwrap();
 
     store.set_test_now(100);
-    assert!(store.delete_message(&lid, &m("m-lid")).unwrap());
-    assert!(!store.delete_message(&lid, &m("m-lid")).unwrap());
-    assert!(store.is_message_deleted_tombstone(&lid, &m("m-lid")).unwrap());
-    assert!(!store.is_message_deleted_tombstone(&pn, &m("m-lid")).unwrap());
+    assert!(store.delete_message(&lid, &m("m-lid")).unwrap().0);
+    assert!(!store.delete_message(&lid, &m("m-lid")).unwrap().0);
+    assert!(store.has_deleted_message_tombstone(&lid, &m("m-lid")).unwrap());
+    assert!(!store.has_deleted_message_tombstone(&pn, &m("m-lid")).unwrap());
 
     store.set_test_now(250);
-    assert!(store.delete_message(&lid, &m("m-shared")).unwrap());
+    assert!(store.delete_message(&lid, &m("m-shared")).unwrap().0);
     store.set_test_now(180);
-    assert!(store.delete_message(&pn, &m("m-shared")).unwrap());
+    assert!(store.delete_message(&pn, &m("m-shared")).unwrap().0);
 
     store.upsert_lid_pn(&lid.0, &pn.0).unwrap();
     assert_eq!(
@@ -129,13 +129,13 @@ fn deleted_message_tombstones_lifecycle_merge_delete_chat_and_wipe() {
         .unwrap();
     assert_eq!(merged_ts, 250);
 
-    assert!(store.delete_chat(&pn).unwrap());
+    assert!(store.delete_chat(&pn).unwrap().0);
     assert!(store.list_deleted_tombstones(&pn).unwrap().is_empty());
-    assert!(!store.is_message_deleted_tombstone(&pn, &m("m-lid")).unwrap());
+    assert!(!store.has_deleted_message_tombstone(&pn, &m("m-lid")).unwrap());
 
     store.set_test_now(300);
-    assert!(store.delete_message(&other, &m("m-other")).unwrap());
-    assert!(store.is_message_deleted_tombstone(&other, &m("m-other")).unwrap());
+    assert!(store.delete_message(&other, &m("m-other")).unwrap().0);
+    assert!(store.has_deleted_message_tombstone(&other, &m("m-other")).unwrap());
     store.clear_account_data().unwrap();
     assert!(store.list_deleted_tombstones(&other).unwrap().is_empty());
     assert_eq!(store.test_count("deleted_message_tombstones"), 0);
@@ -161,7 +161,7 @@ fn list_unmerged_lid_pairs_detects_orphan_tombstone_only_lid_chat() {
     );
     assert!(store.merge_chat_atomic(&lid, &pn).unwrap().is_none());
     assert!(store.list_deleted_tombstones(&lid).unwrap().is_empty());
-    assert!(store.is_message_deleted_tombstone(&pn, &m("orphan")).unwrap());
+    assert!(store.has_deleted_message_tombstone(&pn, &m("orphan")).unwrap());
 }
 
 #[test]
@@ -171,8 +171,8 @@ fn update_body_at_rejects_deleted_messages_without_overwriting() {
     store.upsert_chat(&chat("c", 10)).unwrap();
     store.upsert_message(&text("d1", 10, "original")).unwrap();
     assert!(store.mark_deleted(&cid, &m("d1")).unwrap());
-    assert!(!store.update_body_at(&cid, &m("d1"), "overwritten", 200).unwrap());
-    assert!(!store.update_body_at(&cid, &m("d1"), "overwritten", 0).unwrap());
+    assert!(!store.update_body(&cid, &m("d1"), "overwritten", None, 200).unwrap());
+    assert!(!store.update_body(&cid, &m("d1"), "overwritten", None, 0).unwrap());
     let saved = store.get_message(&cid, &m("d1")).unwrap().unwrap();
     assert!(saved.deleted);
     assert!(!saved.edited);
@@ -187,7 +187,7 @@ fn update_body_at_rejects_deleted_messages_without_overwriting() {
             [&cid.0],
         )
         .unwrap();
-    assert!(!store.update_body_at(&cid, &m("d2"), "tampered", 300).unwrap());
+    assert!(!store.update_body(&cid, &m("d2"), "tampered", None, 300).unwrap());
     let d2 = store.get_message(&cid, &m("d2")).unwrap().unwrap();
     assert_eq!(d2.kind, MessageKind::Text("retained".into()));
     assert!(!d2.edited);

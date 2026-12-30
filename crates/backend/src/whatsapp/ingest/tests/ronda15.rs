@@ -279,7 +279,7 @@ fn neon_h5_ingest_enforces_expired_tombstones_expiry_and_history_cutoffs() {
     tomb_msg.ephemeral_start = server_now - 120;
     store.upsert_message(&tomb_msg).unwrap();
     let (deleted, _) = store
-        .delete_expired_message_collecting_quotes(&chat, &MessageId::new("EXP-TOMB"), &[], server_now)
+        .delete_expired_message(&chat, &MessageId::new("EXP-TOMB"), &[], server_now)
         .unwrap();
     assert!(deleted);
 
@@ -389,7 +389,7 @@ fn neon_h5_prepare_history_entries_skips_tombstoned_and_expired_without_writing_
     tomb_msg.ephemeral_start = server_now - 300;
     store.upsert_message(&tomb_msg).unwrap();
     let (deleted, _) = store
-        .delete_expired_message_collecting_quotes(&chat, &MessageId::new("HIST-TOMB"), &[], server_now)
+        .delete_expired_message(&chat, &MessageId::new("HIST-TOMB"), &[], server_now)
         .unwrap();
     assert!(deleted);
 

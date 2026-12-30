@@ -287,7 +287,7 @@ fn m1_community_comment_revoke_auth_window_admin_and_tombstone() {
     );
     ingest::message(&core, &unauth, true);
     assert!(store.get_community_comment(&chat, &MessageId::new("C-1")).unwrap().is_some());
-    assert!(!store.is_message_deleted_tombstone(&chat, &MessageId::new("C-1")).unwrap());
+    assert!(!store.has_deleted_message_tombstone(&chat, &MessageId::new("C-1")).unwrap());
 
     let late = inbound(
         "REV-LATE",
@@ -302,7 +302,7 @@ fn m1_community_comment_revoke_auth_window_admin_and_tombstone() {
     );
     ingest::message(&core, &late, true);
     assert!(store.get_community_comment(&chat, &MessageId::new("C-1")).unwrap().is_some());
-    assert!(!store.is_message_deleted_tombstone(&chat, &MessageId::new("C-1")).unwrap());
+    assert!(!store.has_deleted_message_tombstone(&chat, &MessageId::new("C-1")).unwrap());
 
     let author_rev = inbound(
         "REV-OK",
@@ -317,7 +317,7 @@ fn m1_community_comment_revoke_auth_window_admin_and_tombstone() {
     );
     ingest::message(&core, &author_rev, true);
     assert!(store.get_community_comment(&chat, &MessageId::new("C-1")).unwrap().is_none());
-    assert!(store.is_message_deleted_tombstone(&chat, &MessageId::new("C-1")).unwrap());
+    assert!(store.has_deleted_message_tombstone(&chat, &MessageId::new("C-1")).unwrap());
     let events = drain(&app);
     assert!(events.iter().any(|ev| matches!(
         ev,
@@ -358,7 +358,7 @@ fn m1_community_comment_revoke_auth_window_admin_and_tombstone() {
     );
     ingest::handle(&core, &batch);
     assert!(store.get_community_comment(&chat, &MessageId::new("C-2")).unwrap().is_none());
-    assert!(store.is_message_deleted_tombstone(&chat, &MessageId::new("C-2")).unwrap());
+    assert!(store.has_deleted_message_tombstone(&chat, &MessageId::new("C-2")).unwrap());
     let events = drain(&app);
     assert!(events.iter().any(|ev| matches!(
         ev,
@@ -429,7 +429,7 @@ fn m1_out_of_order_comment_revoke_deletes_on_arrival() {
     );
     ingest::message(&core, &comment_revoked, true);
     assert!(store.get_community_comment(&chat, &MessageId::new("C-OOO")).unwrap().is_none());
-    assert!(store.is_message_deleted_tombstone(&chat, &MessageId::new("C-OOO")).unwrap());
+    assert!(store.has_deleted_message_tombstone(&chat, &MessageId::new("C-OOO")).unwrap());
     assert!(
         store
             .list_pending_mutations(&chat, &MessageId::new("C-OOO"))
@@ -464,7 +464,7 @@ fn m1_out_of_order_comment_revoke_deletes_on_arrival() {
     );
     ingest::message(&core, &comment_kept, true);
     assert!(store.get_community_comment(&chat, &MessageId::new("C-KEEP")).unwrap().is_some());
-    assert!(!store.is_message_deleted_tombstone(&chat, &MessageId::new("C-KEEP")).unwrap());
+    assert!(!store.has_deleted_message_tombstone(&chat, &MessageId::new("C-KEEP")).unwrap());
     assert!(
         store
             .list_pending_mutations(&chat, &MessageId::new("C-KEEP"))
@@ -613,7 +613,7 @@ fn l2_tombstoned_message_edit_is_not_staged_in_pending_mutations() {
     );
     ingest::message(&core, &original, true);
     store.delete_message(&chat, &target).unwrap();
-    assert!(store.is_message_deleted_tombstone(&chat, &target).unwrap());
+    assert!(store.has_deleted_message_tombstone(&chat, &target).unwrap());
 
     let late_edit = inbound(
         "EDIT-FOR-TOMB",

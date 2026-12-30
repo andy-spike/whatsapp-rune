@@ -139,7 +139,7 @@ const OPEN_VIEW_ONCE_SQL: &str = "UPDATE messages
      WHERE row_id = ?1";
 
 impl SqliteChatStore {
-    pub fn mark_view_once_opened_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+    pub fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         let now = self.query_now();
         self.with_tx(|tx| {
         let row: Option<(i64, String, Option<String>, Option<String>)> = tx
@@ -167,17 +167,9 @@ impl SqliteChatStore {
     })
 }
 
-    pub fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.mark_view_once_opened_collecting_quotes(chat, id).map(|(changed, _)| changed)
-    }
-
-    pub fn scrub_view_once_media_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+    pub fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         let now = self.query_now();
         self.with_tx(|tx| scrub_view_once_in_tx(tx, chat, id, now))
-    }
-
-    pub fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.scrub_view_once_media_collecting_quotes(chat, id).map(|(changed, _)| changed)
     }
 
     pub fn scrub_opened_view_once_messages(&self) -> Result<usize> {
@@ -497,7 +489,7 @@ mod tests {
         replaced.reactions = vec![reaction("y", "👀")];
         store.replace_message(&replaced).unwrap();
         assert_eq!(current(), [reaction("y", "👀")]);
-        assert!(store.delete_message(&c(), &m("1")).unwrap());
+        assert!(store.delete_message(&c(), &m("1")).unwrap().0);
         assert_eq!(count(&store, "message_reactions"), 0);
     }
     #[test]
@@ -601,7 +593,7 @@ mod tests {
             Some(vec![1u8; 32])
         );
 
-        assert!(store.delete_chat(&c()).unwrap());
+        assert!(store.delete_chat(&c()).unwrap().0);
         assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), None);
 
         let from = ChatId::new("from");

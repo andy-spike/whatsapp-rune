@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use super::*;
 use crate::domain::{
     LARGE_FILE_THRESHOLD_BYTES, StorageChatEntry, StorageChatFiles, StorageFileEntry,
     StorageMediaRef, StorageOverview,
 };
+use crate::export::{ExportError, export_chat_to_zip};
 
 fn cache_root(core: &Core) -> Option<PathBuf> {
     let root = fs::canonicalize(&core.media_dir).ok()?;
@@ -437,5 +439,107 @@ pub fn clear_chat_media(core: &Core, chat: ChatId) {
         deleted,
         freed_bytes,
         skipped: failed,
+    });
+}
+
+pub fn load_global_media(
+    core: &Core,
+    filter: MediaViewFilter,
+    sort: MediaViewSort,
+    before: Option<MediaViewCursor>,
+    limit: usize,
+) {
+    let limit = limit.clamp(1, 200);
+    let Some(mut page) = core.checked(core.store.list_global_media(
+        filter,
+        sort,
+        before.as_ref(),
+        limit,
+    )) else {
+        return;
+    };
+    for message in &mut page.messages {
+        core.canonicalize_message(message);
+    }
+    core.emit(BackendEvent::GlobalMediaLoaded {
+        filter,
+        sort,
+        before,
+        messages: page.messages,
+        has_more: page.has_more,
+    });
+}
+
+pub async fn export_chat(
+    core: Arc<Core>,
+    export_id: u64,
+    chat: ChatId,
+    include_media: bool,
+    target: PathBuf,
+    cancel: Arc<AtomicBool>,
+) {
+    let _ = tokio::task::spawn_blocking(move || {
+        export_chat_blocking(core, export_id, chat, include_media, target, cancel);
+    })
+    .await;
+}
+
+fn export_chat_blocking(
+    core: Arc<Core>,
+    export_id: u64,
+    chat: ChatId,
+    include_media: bool,
+    target: PathBuf,
+    cancel: Arc<AtomicBool>,
+) {
+    let chat = core.resolve_merged(&chat);
+    let mut last_emit = Instant::now();
+    let mut last_done = 0u64;
+    let mut last_total = 0u64;
+    let progress_core = core.clone();
+    let progress_chat = chat.clone();
+    let mut on_progress = |done: u64, total: u64| {
+        let final_step = total > 0 && done >= total;
+        if done == 0
+            || final_step
+            || done.saturating_sub(last_done) >= 20
+            || last_emit.elapsed() >= Duration::from_millis(75)
+        {
+            if done == last_done && total == last_total && !final_step {
+                return;
+            }
+            last_emit = Instant::now();
+            last_done = done;
+            last_total = total;
+            progress_core.emit(BackendEvent::ExportProgress {
+                export_id,
+                chat: progress_chat.clone(),
+                done,
+                total,
+            });
+        }
+    };
+    let result = export_chat_to_zip(
+        core.store.as_ref(),
+        &chat,
+        include_media,
+        &target,
+        &|| cancel.load(Ordering::Acquire),
+        &mut on_progress,
+    );
+    let outcome = match result {
+        Ok(summary) => ExportOutcome::Completed {
+            path: target,
+            messages: summary.messages,
+            excluded: summary.excluded,
+            media_files: summary.media_files,
+        },
+        Err(ExportError::Cancelled) => ExportOutcome::Cancelled,
+        Err(ExportError::Failed(message)) => ExportOutcome::Failed(message),
+    };
+    core.emit(BackendEvent::ExportFinished {
+        export_id,
+        chat,
+        outcome,
     });
 }

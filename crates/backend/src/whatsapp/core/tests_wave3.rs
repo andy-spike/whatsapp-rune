@@ -452,7 +452,7 @@ fn edit_nack_rollback_restores_exact_edited_flag_and_timestamp() {
     assert_eq!(store.get_message_edited_at(&chat, &id).unwrap(), Some(0));
 
     let prior_ts = 1_750_000_123;
-    assert!(store.update_body_at(&chat, &id, "first edit", prior_ts).unwrap());
+    assert!(store.update_body(&chat, &id, "first edit", None, prior_ts).unwrap());
     let raw_v3 =
         whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&wa::Message::text("second bad"));
     core.observe_authoritative_server_timestamp(1_750_000_500);

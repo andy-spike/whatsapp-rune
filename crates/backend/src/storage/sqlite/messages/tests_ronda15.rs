@@ -104,7 +104,7 @@ fn assert_expired_quotes_hidden_on(store: &SqliteChatStore, set_now: impl Fn(i64
         .unwrap();
 
     let (deleted, _) = store
-        .delete_expired_message_collecting_quotes(&c1, &m("exp-swept"), &[], now)
+        .delete_expired_message(&c1, &m("exp-swept"), &[], now)
         .unwrap();
     assert!(deleted);
 
@@ -369,7 +369,7 @@ fn assert_extras_on(store: &SqliteChatStore) {
 
     assert!(
         store
-            .update_body_and_mentions_at(&cid, &m("m1"), "edited @15553334444", &updated_mentions, 200)
+            .update_body(&cid, &m("m1"), "edited @15553334444", Some(&updated_mentions), 200)
             .unwrap()
     );
     let after = store.get_message(&cid, &m("m1")).unwrap().unwrap();
@@ -380,22 +380,22 @@ fn assert_extras_on(store: &SqliteChatStore) {
 
     assert!(
         !store
-            .update_body_and_mentions_at(&cid, &m("m1"), "stale", &[], 150)
+            .update_body(&cid, &m("m1"), "stale", Some(&[]), 150)
             .unwrap()
     );
     assert!(
         !store
-            .update_body_and_mentions_at(&cid, &m("m-del"), "nope", &[], 300)
+            .update_body(&cid, &m("m-del"), "nope", Some(&[]), 300)
             .unwrap()
     );
     assert!(
         !store
-            .update_body_and_mentions_at(&cid, &m("m-vo"), "nope", &[], 300)
+            .update_body(&cid, &m("m-vo"), "nope", Some(&[]), 300)
             .unwrap()
     );
     assert!(
         store
-            .update_body_and_mentions_at(&cid, &m("m-aud"), "ignored", &[], 300)
+            .update_body(&cid, &m("m-aud"), "ignored", Some(&[]), 300)
             .unwrap()
     );
     assert_eq!(
@@ -404,7 +404,7 @@ fn assert_extras_on(store: &SqliteChatStore) {
     );
     assert!(
         store
-            .update_body_and_mentions_at(&cid, &m("m1"), "plain now", &[], 250)
+            .update_body(&cid, &m("m1"), "plain now", Some(&[]), 250)
             .unwrap()
     );
     assert!(store.get_message(&cid, &m("m1")).unwrap().unwrap().mentions.is_empty());
@@ -420,7 +420,7 @@ fn assert_extras_on(store: &SqliteChatStore) {
         .unwrap()
         .as_secs() as i64;
     let (removed, _) = store
-        .delete_expired_message_collecting_quotes(&cid, &m("m-exp"), &[], now)
+        .delete_expired_message(&cid, &m("m-exp"), &[], now)
         .unwrap();
     assert!(removed);
     assert!(store.has_expired_message_tombstone(&cid, &m("m-exp")).unwrap());

@@ -250,7 +250,7 @@ async fn m2_album_holds_begin_uploading_and_avoids_orphaned_parent() {
     }
     let deleted_id = staged[0].id.clone();
     let kept_id = staged[1].id.clone();
-    assert!(store.delete_message(&chat, &deleted_id).unwrap());
+    assert!(store.delete_message(&chat, &deleted_id).unwrap().0);
 
     transport.release.notify_waiters();
     task.await.unwrap();
@@ -319,7 +319,7 @@ async fn m3_attach_link_preview_guards_uploading_and_deliver_with_skips_handed_o
 
     let missing = outgoing::text(&core, &chat, "deleted".into(), None, Vec::new())
         .expect("missing delivery");
-    assert!(store.delete_message(&chat, &missing.id).unwrap());
+    assert!(store.delete_message(&chat, &missing.id).unwrap().0);
     let called_missing = Arc::new(Mutex::new(false));
     let called_missing_sender = called_missing.clone();
     let phase = outgoing::deliver_with(core, missing, move |_, _, _, _| async move {

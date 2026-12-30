@@ -7,7 +7,10 @@ pub fn chat_id(core: &Core, jid: &Jid) -> ChatId {
 pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
-    if core.checked(core.store.delete_message(chat, id)) == Some(true) {
+    if core
+        .checked(core.store.delete_message(chat, id))
+        .is_some_and(|(deleted, _)| deleted)
+    {
         core.emit(BackendEvent::MessageRemoved {
             chat: chat.clone(),
             message_id: id.clone(),
@@ -106,7 +109,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     };
     let Some((_cleared, mut redacted_quotes)) = core.checked(
         core.store
-            .clear_messages_before_collecting_quotes(chat, at, delete_starred),
+            .clear_messages_before(chat, at, delete_starred),
     ) else {
         return;
     };
@@ -118,7 +121,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     };
     if !keep_row && remaining_page.is_empty() {
         let Some((deleted, more_redacted)) =
-            core.checked(core.store.delete_chat_collecting_quotes(chat))
+            core.checked(core.store.delete_chat(chat))
         else {
             drop(guard);
             core.emit_messages(redacted_quotes);

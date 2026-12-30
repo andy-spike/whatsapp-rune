@@ -547,8 +547,8 @@ fn synced_outgoing_view_once_is_scrubbed_and_view_once_edits_rejected() {
         vo_in.kind,
         MessageKind::Image { caption: Some(ref c), .. } if c == "original"
     ));
-    assert!(!store.update_body_at(&chat, &MessageId::new("VO-IN"), "direct", 500).unwrap());
-    assert!(!store.update_body(&chat, &MessageId::new("VO-IN"), "direct2").unwrap());
+    assert!(!store.update_body(&chat, &MessageId::new("VO-IN"), "direct", None, 500).unwrap());
+    assert!(!store.update_body(&chat, &MessageId::new("VO-IN"), "direct2", None, 0).unwrap());
     let vo_in_after = store.get_message(&chat, &MessageId::new("VO-IN")).unwrap().unwrap();
     assert!(!vo_in_after.edited);
     assert!(matches!(

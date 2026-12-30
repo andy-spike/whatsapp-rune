@@ -28,7 +28,9 @@ impl Core {
     }
 
     pub fn delete_chat_locked(&self, chat: &ChatId) -> bool {
-        let removed = self.checked(self.store.delete_chat(chat)) == Some(true);
+        let removed = self
+            .checked(self.store.delete_chat(chat))
+            .is_some_and(|(deleted, _)| deleted);
         lock(&self.deleted_chats).insert(chat.clone());
         lock(&self.deferred).remove(chat);
         lock(&self.typing).remove(chat);

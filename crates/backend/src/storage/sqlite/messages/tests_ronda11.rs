@@ -137,7 +137,7 @@ fn opus_c1_write_paths_sanitize_non_finite_and_out_of_range_locations() {
         .upsert_messages_with_raw(&[bad_location("raw", 5, 0.0, 190.0)], &[])
         .unwrap();
     store
-        .commit_history_conversation_with_secrets(
+        .commit_history_conversation(
             &cid,
             &[],
             &[bad_location("hist", 6, f64::NAN, f64::NAN)],
@@ -400,13 +400,13 @@ fn neon_h1_expiry_delete_view_once_and_backup_redact_messages_and_drafts() {
         .unwrap();
 
     let (not_exp, none_redacted) = store
-        .delete_expired_message_collecting_quotes(&c1, &m("e1"), &[], 59)
+        .delete_expired_message(&c1, &m("e1"), &[], 59)
         .unwrap();
     assert!(!not_exp);
     assert!(none_redacted.is_empty());
 
     let (deleted, mut redacted) = store
-        .delete_expired_message_collecting_quotes(&c1, &m("e1"), &[], 60)
+        .delete_expired_message(&c1, &m("e1"), &[], 60)
         .unwrap();
     assert!(deleted);
     redacted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -436,7 +436,7 @@ fn neon_h1_expiry_delete_view_once_and_backup_redact_messages_and_drafts() {
         .save_draft(&c3, &make_draft("d3", "del1", "secret-del", Some("c1"), Some("/t/ddel.jpg")))
         .unwrap();
     assert!(store.mark_deleted(&c1, &m("del1")).unwrap());
-    assert!(store.scrub_deleted_message(&c1, &m("del1")).unwrap());
+    assert!(store.scrub_deleted_message(&c1, &m("del1")).unwrap().0);
     let rq = store.get_message(&c3, &m("r-del")).unwrap().unwrap().reply_to.unwrap();
     assert_eq!(rq.preview, "This message was deleted");
     assert_eq!(rq.thumbnail_path, None);
@@ -451,7 +451,7 @@ fn neon_h1_expiry_delete_view_once_and_backup_redact_messages_and_drafts() {
     store
         .save_draft(&c1, &make_draft("dvo", "vo1", "secret-vo", None, Some("/t/dvo.jpg")))
         .unwrap();
-    assert!(store.scrub_view_once_media(&c1, &m("vo1")).unwrap());
+    assert!(store.scrub_view_once_media(&c1, &m("vo1")).unwrap().0);
     let dvo = store.get_draft(&c1).unwrap().unwrap().reply.unwrap();
     assert_eq!(dvo.preview, "Photo");
     assert_eq!(dvo.thumbnail_path, None);
@@ -609,11 +609,11 @@ fn opus_m1_community_comment_get_delete_tombstone() {
 
     assert_eq!(store.delete_community_comment(&cid, &m("cm1"), 200).unwrap(), Some(m("p1")));
     assert_eq!(store.get_community_comment(&cid, &m("cm1")).unwrap(), None);
-    assert!(store.is_message_deleted_tombstone(&cid, &m("cm1")).unwrap());
+    assert!(store.has_deleted_message_tombstone(&cid, &m("cm1")).unwrap());
     assert!(!store.upsert_community_comment(&c1).unwrap());
 
     assert_eq!(store.delete_community_comment(&cid, &m("early"), 210).unwrap(), None);
-    assert!(store.is_message_deleted_tombstone(&cid, &m("early")).unwrap());
+    assert!(store.has_deleted_message_tombstone(&cid, &m("early")).unwrap());
     let late = comment("comm@g.us", "p1", "early", 205, "late");
     assert!(!store.upsert_community_comment(&late).unwrap());
 }
@@ -661,7 +661,7 @@ fn opus_l3_merge_respects_target_tombstones_and_cutoffs_and_queues_files() {
     let mut tomb_target = text("tomb", 90, "delete me");
     tomb_target.chat_id = pn.clone();
     store.upsert_message(&tomb_target).unwrap();
-    assert!(store.delete_message(&pn, &m("tomb")).unwrap());
+    assert!(store.delete_message(&pn, &m("tomb")).unwrap().0);
     store.set_chat_cleared_before(&pn, 50).unwrap();
 
     let mut src_tomb = image("tomb", "replayed");
@@ -697,7 +697,7 @@ fn opus_l3_merge_respects_target_tombstones_and_cutoffs_and_queues_files() {
     assert!(store.get_message(&pn, &m("old")).unwrap().is_none());
     assert!(store.get_message(&pn, &m("keep")).unwrap().is_some());
     assert!(store.get_message(&pn, &m("zero")).unwrap().is_some());
-    assert!(store.is_message_deleted_tombstone(&pn, &m("tomb")).unwrap());
+    assert!(store.has_deleted_message_tombstone(&pn, &m("tomb")).unwrap());
 
     let queued: Vec<PathBuf> = store
         .pending_file_deletes()

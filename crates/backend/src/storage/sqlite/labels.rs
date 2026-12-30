@@ -362,7 +362,7 @@ mod tests {
             store.get_chat(&d).unwrap().unwrap().label_ids,
             vec!["family".to_owned()]
         );
-        assert!(store.delete_chat(&d).unwrap());
+        assert!(store.delete_chat(&d).unwrap().0);
         let left: i64 = store
             .conn()
             .query_row(
@@ -396,7 +396,7 @@ mod tests {
             .list_messages(&ChatId::new("c"), None, 10)
             .unwrap();
         assert_eq!(listed[0].label_ids, vec!["work".to_owned()]);
-        assert!(store.delete_message(&ChatId::new("c"), &MessageId::new("m1")).unwrap());
+        assert!(store.delete_message(&ChatId::new("c"), &MessageId::new("m1")).unwrap().0);
         let left: i64 = store
             .conn()
             .query_row("SELECT COUNT(*) FROM message_labels", [], |row| row.get(0))

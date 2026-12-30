@@ -49,7 +49,7 @@ pub fn stage_pending_mutation(
     kind: PendingMutationKind,
 ) {
     let chat = core.resolve_merged(chat);
-    if core.checked(core.store.is_message_deleted_tombstone(&chat, target)) == Some(true) {
+    if core.checked(core.store.has_deleted_message_tombstone(&chat, target)) == Some(true) {
         return;
     }
     let _ = core.checked(core.store.save_pending_mutation(&PendingMutation {
@@ -301,12 +301,7 @@ fn edit_inner(
             return ReplayOutcome::Applied;
         }
     }
-    let updated = match mentions {
-        Some(mentions) => {
-            core.checked(core.store.update_body_and_mentions_at(chat, target, body, mentions, ts))
-        }
-        None => core.checked(core.store.update_body_at(chat, target, body, ts)),
-    };
+    let updated = core.checked(core.store.update_body(chat, target, body, mentions, ts));
     if updated == Some(true) {
         let updated_raw = match &original.kind {
             MessageKind::Text(_) => Some(wa::Message::text(body)),
@@ -560,7 +555,7 @@ fn revoke_inner(
         }
         let marked = core.checked(core.store.mark_deleted(&chat, target)) == Some(true);
         let (scrubbed, redacted_quotes) = if marked {
-            core.checked(core.store.scrub_deleted_message_collecting_quotes(&chat, target))
+            core.checked(core.store.scrub_deleted_message(&chat, target))
                 .unwrap_or((false, Vec::new()))
         } else {
             (false, Vec::new())

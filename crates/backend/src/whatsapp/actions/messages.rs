@@ -685,7 +685,7 @@ pub async fn mark_view_once_opened(
         _ => (false, None),
     };
     if let Some((true, redacted_quotes)) =
-        core.checked(core.store.mark_view_once_opened_collecting_quotes(&chat, &id))
+        core.checked(core.store.mark_view_once_opened(&chat, &id))
     {
         super::retry_pending_file_deletes(&core);
         core.refresh_preview(&chat);
@@ -722,7 +722,7 @@ pub(super) fn remove_message_locally(core: &Core, chat: &ChatId, id: &MessageId)
         let _guard = lock(&core.writes);
         let chat = core.resolve_merged(chat);
         let (deleted, redacted_quotes) = core
-            .checked(core.store.delete_message_collecting_quotes(&chat, id))
+            .checked(core.store.delete_message(&chat, id))
             .unwrap_or((false, Vec::new()));
         let updated_summary = if deleted {
             core.get_chat(&chat).and_then(|mut summary| {
@@ -776,7 +776,7 @@ pub(super) fn remove_message_locally(core: &Core, chat: &ChatId, id: &MessageId)
 pub async fn finish_view_once_media(core: Arc<Core>, chat: ChatId, id: MessageId) {
     let chat = core.resolve_merged(&chat);
     if let Some((true, redacted_quotes)) =
-        core.checked(core.store.scrub_view_once_media_collecting_quotes(&chat, &id))
+        core.checked(core.store.scrub_view_once_media(&chat, &id))
     {
         super::retry_pending_file_deletes(&core);
         core.refresh_preview(&chat);

@@ -206,7 +206,7 @@ fn history_conversation_for_sync_at(
             return None;
         }
         let secret_ids: Vec<MessageId> = secrets.iter().map(|(id, _)| id.clone()).collect();
-        let mut updated_ids = core.checked(core.store.commit_history_conversation_with_secrets(
+        let mut updated_ids = core.checked(core.store.commit_history_conversation(
             &chat, &existing_updates, &new_items, &raw, &wire_senders, &secrets,
         ))?;
         let (scrubbed_vo_ids, redacted_vo_quotes) =

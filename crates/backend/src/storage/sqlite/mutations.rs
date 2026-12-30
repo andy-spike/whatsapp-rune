@@ -274,7 +274,7 @@ mod tests {
                 },
             })
             .unwrap();
-        assert!(store.delete_chat(&doomed).unwrap());
+        assert!(store.delete_chat(&doomed).unwrap().0);
         assert!(
             store
                 .take_pending_mutations(&doomed, &m("gone"))

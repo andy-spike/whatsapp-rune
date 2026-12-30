@@ -492,12 +492,12 @@ fn neon_h6_expired_and_deleted_tombstones_govern_delayed_quotes() {
     exp.ephemeral_expiration = 10;
     exp.ephemeral_start = ts;
     store.upsert_message(&exp).unwrap();
-    let (deleted, _) = store.delete_expired_message_collecting_quotes(&chat, &MessageId::new("EXP-1"), &[], now()).unwrap();
+    let (deleted, _) = store.delete_expired_message(&chat, &MessageId::new("EXP-1"), &[], now()).unwrap();
     assert!(deleted);
     assert!(ingest::quoted(&core, &chat, &quote_msg("late reply", "EXP-1", Some(ANA), None, "vanished")).is_none());
 
     store.upsert_message(&sample_msg(&chat, "DEL-1", ANA, ts + 1, false, MessageKind::Text("leaked text".into()))).unwrap();
-    assert!(store.delete_message(&chat, &MessageId::new("DEL-1")).unwrap());
+    assert!(store.delete_message(&chat, &MessageId::new("DEL-1")).unwrap().0);
     let q_del = ingest::quoted(&core, &chat, &quote_msg("late reply", "DEL-1", Some(ANA), None, "leaked text")).unwrap();
     assert_eq!(q_del.preview, "This message was deleted");
     assert_eq!(q_del.thumbnail_path, None);

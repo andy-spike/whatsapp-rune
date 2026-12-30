@@ -178,6 +178,7 @@ fn migrate_v12_to_v13_adds_chat_and_message_meta() {
         reopened
             .mark_view_once_opened(&cid, &MessageId::new("old"))
             .unwrap()
+            .0
     );
     let updated = reopened.get_chat(&cid).unwrap().unwrap();
     assert_eq!(updated.ephemeral_expiration, 86_400);

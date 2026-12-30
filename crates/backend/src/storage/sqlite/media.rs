@@ -539,7 +539,7 @@ mod tests {
         assert!(protected.contains(&PathBuf::from("/m/order.thumb.jpg")));
         assert!(!protected.contains(&PathBuf::from("/m/in-raw.jpg")));
 
-        assert!(store.delete_message(&c(), &m("ord")).unwrap());
+        assert!(store.delete_message(&c(), &m("ord")).unwrap().0);
         let queued: Vec<PathBuf> = store
             .pending_file_deletes()
             .unwrap()

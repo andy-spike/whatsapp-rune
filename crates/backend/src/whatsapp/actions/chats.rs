@@ -82,11 +82,11 @@ fn persist_pending_reads(
 ) {
     let created_at = now();
     if batches.is_empty() {
-        let _ = core.checked(core.store.add_pending_read_receipt_with_range(chat, None, &[], range, created_at));
+        let _ = core.checked(core.store.add_pending_read_receipt(chat, None, &[], range, created_at));
         return;
     }
     for (sender, ids) in batches {
-        let _ = core.checked(core.store.add_pending_read_receipt_with_range(chat, sender.as_deref(), ids, range, created_at));
+        let _ = core.checked(core.store.add_pending_read_receipt(chat, sender.as_deref(), ids, range, created_at));
     }
 }
 

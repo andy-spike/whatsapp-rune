@@ -357,7 +357,7 @@ fn apply_edit_and_react_persist_monotonic_timestamps() {
     );
     let edited_at = store.get_message_edited_at(&chat, &id).unwrap().unwrap();
     assert!(edited_at >= server_now - 5);
-    assert!(!store.update_body_at(&chat, &id, "stale", edited_at - 10).unwrap());
+    assert!(!store.update_body(&chat, &id, "stale", None, edited_at - 10).unwrap());
     assert_eq!(
         store.get_message(&chat, &id).unwrap().unwrap().kind,
         MessageKind::Text("v2".into())

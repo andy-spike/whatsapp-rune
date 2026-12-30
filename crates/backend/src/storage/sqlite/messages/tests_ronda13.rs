@@ -79,13 +79,11 @@ fn assert_scheduled_key_isolation(store: &SqliteChatStore) {
     assert_eq!(store.get_incoming_scheduled_envelope_for_chat(&c1, "shared-rk").unwrap(), Some(e1.clone()));
     assert_eq!(store.get_incoming_scheduled_envelope_for_chat(&c2, "shared-rk").unwrap(), Some(e2.clone()));
     assert_eq!(store.list_incoming_scheduled_envelopes_by_key("shared-rk").unwrap(), vec![e1.clone(), e2.clone()]);
-    assert_eq!(store.get_incoming_scheduled_envelope("shared-rk").unwrap(), None);
-    assert!(!store.delete_incoming_scheduled_envelope("shared-rk").unwrap());
-    assert_eq!(store.take_incoming_scheduled_envelope("shared-rk").unwrap(), None);
 
     assert!(store.delete_incoming_scheduled_envelope_for_chat(&c1, "shared-rk").unwrap());
     assert_eq!(store.get_incoming_scheduled_envelope_for_chat(&c1, "shared-rk").unwrap(), None);
-    assert_eq!(store.get_incoming_scheduled_envelope("shared-rk").unwrap(), Some(e2.clone()));
+    assert_eq!(store.get_incoming_scheduled_envelope_for_chat(&c2, "shared-rk").unwrap(), Some(e2.clone()));
+    assert_eq!(store.list_incoming_scheduled_envelopes_by_key("shared-rk").unwrap(), vec![e2.clone()]);
     assert!(store.delete_incoming_scheduled_envelope_for_chat(&c2, "shared-rk").unwrap());
     assert!(!store.delete_incoming_scheduled_envelope_for_chat(&c2, "shared-rk").unwrap());
 
@@ -100,9 +98,6 @@ fn assert_scheduled_key_isolation(store: &SqliteChatStore) {
     assert_eq!(store.get_pending_scheduled_reveal_for_chat(&c1, "rk-rev").unwrap(), Some(r_c1.clone()));
     assert_eq!(store.get_pending_scheduled_reveal_for_chat(&c2, "rk-rev").unwrap(), Some(r_c2.clone()));
     assert_eq!(store.get_pending_scheduled_reveal_for_chat(&ChatId::new("c3@s.whatsapp.net"), "rk-rev").unwrap(), Some(r_legacy.clone()));
-    assert_eq!(store.get_pending_scheduled_reveal("rk-rev").unwrap(), None);
-    assert!(!store.delete_pending_scheduled_reveal("rk-rev").unwrap());
-    assert_eq!(store.take_pending_scheduled_reveal("rk-rev").unwrap(), None);
 
     assert!(store.delete_pending_scheduled_reveal_for_chat(Some(&c1), "rk-rev").unwrap());
     assert_eq!(store.get_pending_scheduled_reveal_for_chat(&c1, "rk-rev").unwrap(), Some(r_legacy.clone()));

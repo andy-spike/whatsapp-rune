@@ -616,7 +616,7 @@ fn retry_pending_file_deletes_removes_cached_video_posters() {
         ptv: false,
     };
     store.upsert_message(&item).unwrap();
-    assert!(store.clear_messages_before(&chat, now() + 1, true).unwrap() == 1);
+    assert!(store.clear_messages_before(&chat, now() + 1, true).unwrap().0 == 1);
 
     actions::retry_pending_file_deletes(&core);
     assert!(!video.exists());

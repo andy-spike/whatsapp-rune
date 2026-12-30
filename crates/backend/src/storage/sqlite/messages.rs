@@ -214,17 +214,6 @@ impl SqliteChatStore {
         messages: &[MessageItem],
         raw: &[(MessageId, Vec<u8>)],
         wire_senders: &[(MessageId, String)],
-    ) -> Result<Vec<MessageId>> {
-        self.commit_history_conversation_with_secrets(chat, existing_updates, messages, raw, wire_senders, &[])
-    }
-
-    pub fn commit_history_conversation_with_secrets(
-        &self,
-        chat: &ChatId,
-        existing_updates: &[HistoryExistingUpdate],
-        messages: &[MessageItem],
-        raw: &[(MessageId, Vec<u8>)],
-        wire_senders: &[(MessageId, String)],
         secrets: &[(MessageId, Vec<u8>)],
     ) -> Result<Vec<MessageId>> {
         let now = self.query_now();
@@ -286,11 +275,7 @@ impl SqliteChatStore {
     })
 }
 
-    pub fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.delete_message_collecting_quotes(chat, id).map(|(deleted, _)| deleted)
-    }
-
-    pub fn delete_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+    pub fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         let now = self.query_now();
         self.with_tx(|tx| {
         type MediaRow = (String, Option<String>, Option<String>, Option<String>);
@@ -434,7 +419,7 @@ pub(super) fn scrub_deleted_in_tx(
 }
 
 impl SqliteChatStore {
-    pub fn scrub_deleted_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+    pub fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         let now = self.query_now();
         self.with_tx(|tx| {
             let is_deleted: bool = tx
@@ -447,10 +432,6 @@ impl SqliteChatStore {
             }
             scrub_deleted_in_tx(tx, chat, id, now)
         })
-    }
-
-    pub fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.scrub_deleted_message_collecting_quotes(chat, id).map(|(scrubbed, _)| scrubbed)
     }
 
     pub fn scrub_all_deleted_messages(&self) -> Result<usize> {
@@ -508,92 +489,81 @@ impl SqliteChatStore {
     })
 }
 
-    pub fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
-        self.update_body_at(chat, id, body, 0)
-    }
-
-    pub fn update_body_at(&self, chat: &ChatId, id: &MessageId, body: &str, edited_at: i64) -> Result<bool> {
-        update_body_inner(self, chat, id, body, None, edited_at)
-    }
-
-    pub fn update_body_and_mentions_at(&self, chat: &ChatId, id: &MessageId, body: &str, mentions: &[Mention], edited_at: i64) -> Result<bool> {
-        update_body_inner(self, chat, id, body, Some(mentions), edited_at)
-    }
-}
-
-fn update_body_inner(
-    store: &SqliteChatStore,
-    chat: &ChatId,
-    id: &MessageId,
-    body: &str,
-    mentions: Option<&[Mention]>,
-    edited_at: i64,
-) -> Result<bool> {
-    store.with_tx(|tx| {
-        let stored: Option<(i64, String, bool, bool, i64)> = tx
-            .prepare_cached(
-                "SELECT row_id, kind_json, deleted, view_once, edited_at
-                 FROM messages WHERE chat_id = ?1 AND id = ?2",
-            )?
-            .query_row([&chat.0, &id.0], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })
-            .optional()?;
-        let Some((row_id, kind_json, deleted, view_once, existing_edited_at)) = stored else {
-            return Ok(false);
-        };
-        if deleted || view_once {
-            return Ok(false);
-        }
-        if edited_at > 0 && existing_edited_at > edited_at {
-            return Ok(false);
-        }
-        let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
-        if !apply_body_edit(&mut kind, body) {
-            return Ok(true);
-        }
-        let updated = match mentions {
-            Some(mentions) => {
-                let mentions_json = (!mentions.is_empty()).then(|| to_json(&mentions)).transpose()?;
-                if edited_at > 0 {
-                    tx.execute(
-                        "UPDATE messages SET kind_json = ?2, edited = 1,
-                             edited_at = MAX(edited_at, ?3), mentions_json = ?4
-                         WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
-                        params![row_id, to_json(&kind)?, edited_at, mentions_json],
-                    )?
-                } else {
-                    tx.execute(
-                        "UPDATE messages SET kind_json = ?2, edited = 1, mentions_json = ?3
-                         WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
-                        params![row_id, to_json(&kind)?, mentions_json],
-                    )?
-                }
+    pub fn update_body(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        body: &str,
+        mentions: Option<&[Mention]>,
+        edited_at: i64,
+    ) -> Result<bool> {
+        self.with_tx(|tx| {
+            let stored: Option<(i64, String, bool, bool, i64)> = tx
+                .prepare_cached(
+                    "SELECT row_id, kind_json, deleted, view_once, edited_at
+                     FROM messages WHERE chat_id = ?1 AND id = ?2",
+                )?
+                .query_row([&chat.0, &id.0], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })
+                .optional()?;
+            let Some((row_id, kind_json, deleted, view_once, existing_edited_at)) = stored else {
+                return Ok(false);
+            };
+            if deleted || view_once {
+                return Ok(false);
             }
-            None if edited_at > 0 => tx.execute(
-                "UPDATE messages SET kind_json = ?2, edited = 1,
-                     edited_at = MAX(edited_at, ?3)
-                 WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
-                params![row_id, to_json(&kind)?, edited_at],
-            )?,
-            None => tx.execute(
-                "UPDATE messages SET kind_json = ?2, edited = 1
-                 WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
-                params![row_id, to_json(&kind)?],
-            )?,
-        };
-        if updated == 0 {
-            return Ok(false);
-        }
-        reindex(tx, row_id, chat, id, &kind, deleted, view_once)?;
-        Ok(true)
-    })
+            if edited_at > 0 && existing_edited_at > edited_at {
+                return Ok(false);
+            }
+            let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
+            if !apply_body_edit(&mut kind, body) {
+                return Ok(true);
+            }
+            let updated = match mentions {
+                Some(mentions) => {
+                    let mentions_json =
+                        (!mentions.is_empty()).then(|| to_json(&mentions)).transpose()?;
+                    if edited_at > 0 {
+                        tx.execute(
+                            "UPDATE messages SET kind_json = ?2, edited = 1,
+                                 edited_at = MAX(edited_at, ?3), mentions_json = ?4
+                             WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
+                            params![row_id, to_json(&kind)?, edited_at, mentions_json],
+                        )?
+                    } else {
+                        tx.execute(
+                            "UPDATE messages SET kind_json = ?2, edited = 1, mentions_json = ?3
+                             WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
+                            params![row_id, to_json(&kind)?, mentions_json],
+                        )?
+                    }
+                }
+                None if edited_at > 0 => tx.execute(
+                    "UPDATE messages SET kind_json = ?2, edited = 1,
+                         edited_at = MAX(edited_at, ?3)
+                     WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
+                    params![row_id, to_json(&kind)?, edited_at],
+                )?,
+                None => tx.execute(
+                    "UPDATE messages SET kind_json = ?2, edited = 1
+                     WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
+                    params![row_id, to_json(&kind)?],
+                )?,
+            };
+            if updated == 0 {
+                return Ok(false);
+            }
+            reindex(tx, row_id, chat, id, &kind, deleted, view_once)?;
+            Ok(true)
+        })
+    }
 }
 
 impl SqliteChatStore {

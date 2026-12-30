@@ -196,7 +196,7 @@ fn expiry_delete_view_once_and_backup_strip_raw_proto_quoted_messages() {
     store.set_raw_message(&c2, &m("r-eph-x"), &[0xff, 0xff, 0xff]).unwrap();
 
     let (expired, mut quotes) = store
-        .delete_expired_message_collecting_quotes(&c1, &m("eph1"), &[], 40)
+        .delete_expired_message(&c1, &m("eph1"), &[], 40)
         .unwrap();
     assert!(expired);
     quotes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -219,12 +219,12 @@ fn expiry_delete_view_once_and_backup_strip_raw_proto_quoted_messages() {
     store.set_raw_message(&c1, &m("r-del"), &reply_raw("del-reply-body", "del1", "secret-del-stale")).unwrap();
     store.set_raw_message(&c2, &m("r-del-new"), &reply_raw("del-reply-new", "del1", "secret-del-new")).unwrap();
     assert_eq!(
-        store.scrub_deleted_message_collecting_quotes(&c1, &m("del1")).unwrap(),
+        store.scrub_deleted_message(&c1, &m("del1")).unwrap(),
         (false, Vec::new())
     );
     assert!(store.mark_deleted(&c1, &m("del1")).unwrap());
     let (scrubbed, del_quotes) = store
-        .scrub_deleted_message_collecting_quotes(&c1, &m("del1"))
+        .scrub_deleted_message(&c1, &m("del1"))
         .unwrap();
     assert!(scrubbed);
     assert_eq!(del_quotes, vec![(c2.clone(), m("r-del-new"))]);
@@ -243,7 +243,7 @@ fn expiry_delete_view_once_and_backup_strip_raw_proto_quoted_messages() {
     r_vo.reply_to = Some(quote("vo1", "secret-vo", None, Some("/t/vo.jpg")));
     store.upsert_messages(&[vo, r_vo]).unwrap();
     store.set_raw_message(&c1, &m("r-vo"), &reply_raw("vo-reply-body", "vo1", "secret-vo")).unwrap();
-    assert!(store.scrub_view_once_media(&c1, &m("vo1")).unwrap());
+    assert!(store.scrub_view_once_media(&c1, &m("vo1")).unwrap().0);
     let r_vo_ext = decode_ext_from_any(&store.get_raw_message(&c1, &m("r-vo")).unwrap().unwrap());
     assert_eq!(r_vo_ext.text.as_deref(), Some("vo-reply-body"));
     assert!(!r_vo_ext.context_info.as_option().unwrap().quoted_message.is_set());

@@ -160,7 +160,7 @@ async fn m8_deleted_message_tombstone_blocks_history_sync_and_live_replay() {
     assert!(store.get_message(&chat, &del_id).unwrap().is_some());
 
     actions::delete_message(core.clone(), None, chat.clone(), del_id.clone(), false).await;
-    assert!(store.is_message_deleted_tombstone(&chat, &del_id).unwrap());
+    assert!(store.has_deleted_message_tombstone(&chat, &del_id).unwrap());
     assert!(store.get_message(&chat, &del_id).unwrap().is_none());
 
     let mut conv = wa::Conversation::default();

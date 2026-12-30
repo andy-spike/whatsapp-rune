@@ -135,7 +135,7 @@ fn load_archived_statuses(core: &Core, since: i64) -> Vec<ArchivedStatus> {
             let viewers = core
                 .checked(core.store.list_status_viewers(&status.id))
                 .unwrap_or_default();
-            let viewers = status_viewers::enrich_status_viewers(core, viewers);
+            let viewers = enrich_status_viewers(core, viewers);
             ArchivedStatus { status, viewers }
         })
         .collect()

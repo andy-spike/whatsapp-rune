@@ -204,7 +204,9 @@ fn granular_wipe_flags_transition_independently() {
     assert!(!store.get_wipe_flags().unwrap().any());
 
     store.begin_logout_wipe().unwrap();
-    store.set_wipe_pending(true).unwrap();
+    let mut flags = store.get_wipe_flags().unwrap();
+    flags.wipe_media = true;
+    store.set_wipe_flags(flags).unwrap();
     assert_eq!(
         store.get_wipe_flags().unwrap(),
         WipeFlags {
@@ -213,7 +215,7 @@ fn granular_wipe_flags_transition_independently() {
             wipe_media: true,
         }
     );
-    store.set_wipe_pending(false).unwrap();
+    store.set_wipe_flags(WipeFlags::default()).unwrap();
     assert_eq!(store.get_wipe_flags().unwrap(), WipeFlags::default());
 }
 

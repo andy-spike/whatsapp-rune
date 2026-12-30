@@ -263,7 +263,7 @@ mod tests {
             store.set_media_sha256(&c(), &m(id), &[0xAB; 32]).unwrap();
         }
 
-        assert!(store.mark_view_once_opened(&c(), &m("vo1")).unwrap());
+        assert!(store.mark_view_once_opened(&c(), &m("vo1")).unwrap().0);
         let opened = store.get_message(&c(), &m("vo1")).unwrap().unwrap();
         assert!(opened.view_once_opened);
         assert!(opened.link_preview.is_none());
@@ -282,15 +282,15 @@ mod tests {
             .unwrap();
         assert!(vo1_sha.is_none());
 
-        assert!(store.scrub_view_once_media(&c(), &m("vo1")).unwrap());
+        assert!(store.scrub_view_once_media(&c(), &m("vo1")).unwrap().0);
         let scrubbed = store.get_message(&c(), &m("vo1")).unwrap().unwrap();
         let scrubbed_media = scrubbed.kind.media().unwrap();
         assert_eq!(scrubbed_media.local_path, None);
         assert_eq!(scrubbed_media.thumbnail_path, None);
         assert_eq!(scrubbed_media.status, MediaStatus::DeletedPermanently);
 
-        assert!(store.mark_view_once_opened(&c(), &m("vo-shared")).unwrap());
-        assert!(store.scrub_view_once_media(&c(), &m("vo-shared")).unwrap());
+        assert!(store.mark_view_once_opened(&c(), &m("vo-shared")).unwrap().0);
+        assert!(store.scrub_view_once_media(&c(), &m("vo-shared")).unwrap().0);
         assert_eq!(store.scrub_opened_view_once_messages().unwrap(), 1);
         assert_eq!(store.scrub_opened_view_once_messages().unwrap(), 0);
         assert!(store.get_raw_message(&c(), &m("vo-legacy")).unwrap().is_none());

@@ -428,7 +428,9 @@ impl Core {
                             .is_some(),
                     );
                 if needs_scrub
-                    && self.checked(self.store.scrub_view_once_media(chat, id)) == Some(true)
+                    && self
+                        .checked(self.store.scrub_view_once_media(chat, id))
+                        .is_some_and(|(scrubbed, _)| scrubbed)
                 {
                     scrubbed.push(id.clone());
                 }

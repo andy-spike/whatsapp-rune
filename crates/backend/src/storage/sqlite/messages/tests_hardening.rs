@@ -39,7 +39,7 @@ fn history_sync_revoke_immediately_scrubs_row_fts_and_queues_files() {
     assert_eq!(hits(&store, "revoked"), ["v1"]);
 
     let changed = store
-        .commit_history_conversation_with_secrets(
+        .commit_history_conversation(
             &cid,
             &[HistoryExistingUpdate {
                 id: m("v1"),
@@ -117,7 +117,7 @@ fn view_once_caption_fts_search_and_update_media_guards() {
         .unwrap();
     assert_eq!(vo_fts, 0);
 
-    assert!(!store.update_body(&cid, &m("vo1"), "updated confidential").unwrap());
+    assert!(!store.update_body(&cid, &m("vo1"), "updated confidential", None, 0).unwrap());
     let vo_fts_after_edit: i64 = store
         .conn()
         .query_row(
@@ -129,7 +129,7 @@ fn view_once_caption_fts_search_and_update_media_guards() {
         .unwrap();
     assert_eq!(vo_fts_after_edit, 0);
 
-    assert!(store.mark_view_once_opened(&cid, &m("vo1")).unwrap());
+    assert!(store.mark_view_once_opened(&cid, &m("vo1")).unwrap().0);
     let opened = store.get_message(&cid, &m("vo1")).unwrap().unwrap();
     assert!(opened.view_once_opened);
     let MessageKind::Image { caption, media } = opened.kind else {
@@ -149,7 +149,7 @@ fn view_once_caption_fts_search_and_update_media_guards() {
     assert!(!queued_after_open.contains(&"/m/vo1.jpg".to_owned()));
     assert!(queued_after_open.contains(&"/m/vo1.thumb.jpg".to_owned()));
 
-    assert!(store.scrub_view_once_media(&cid, &m("vo1")).unwrap());
+    assert!(store.scrub_view_once_media(&cid, &m("vo1")).unwrap().0);
     let scrubbed = store.get_message(&cid, &m("vo1")).unwrap().unwrap();
     let MessageKind::Image { media, .. } = scrubbed.kind else {
         panic!("expected image");
@@ -232,7 +232,7 @@ fn merge_upsert_and_set_raw_message_never_repopulate_scrubbed_rows() {
     });
     store.upsert_message(&item).unwrap();
     assert!(store.mark_deleted(&cid, &m("m-del")).unwrap());
-    assert!(store.scrub_deleted_message(&cid, &m("m-del")).unwrap());
+    assert!(store.scrub_deleted_message(&cid, &m("m-del")).unwrap().0);
 
     let mut resent = item.clone();
     resent.deleted = false;
@@ -260,7 +260,7 @@ fn merge_upsert_and_set_raw_message_never_repopulate_scrubbed_rows() {
     vo.mentions = item.mentions.clone();
     vo.link_preview = item.link_preview.clone();
     store.upsert_message(&vo).unwrap();
-    assert!(store.mark_view_once_opened(&cid, &m("m-vo")).unwrap());
+    assert!(store.mark_view_once_opened(&cid, &m("m-vo")).unwrap().0);
     store.upsert_message(&vo).unwrap();
     assert!(!store.set_raw_message(&cid, &m("m-vo"), b"vo-raw").unwrap());
     let vo_after = store.get_message(&cid, &m("m-vo")).unwrap().unwrap();
@@ -273,7 +273,7 @@ fn merge_upsert_and_set_raw_message_never_repopulate_scrubbed_rows() {
     assert_eq!(media.status, MediaStatus::Ready);
     assert!(vo_after.link_preview.is_none());
     assert!(store.get_raw_message(&cid, &m("m-vo")).unwrap().is_none());
-    assert!(store.scrub_view_once_media(&cid, &m("m-vo")).unwrap());
+    assert!(store.scrub_view_once_media(&cid, &m("m-vo")).unwrap().0);
     let vo_scrubbed = store.get_message(&cid, &m("m-vo")).unwrap().unwrap();
     let MessageKind::Image { media, .. } = vo_scrubbed.kind else {
         panic!("expected image");
@@ -309,7 +309,7 @@ fn stores_chat_and_message_meta_and_preserves_opened_and_kept() {
     assert_eq!(loaded.ephemeral_expiration, 604_800);
     assert!(loaded.kept);
     assert_eq!(loaded.link_preview, item.link_preview);
-    assert!(store.mark_view_once_opened(&c(), &m("m1")).unwrap());
+    assert!(store.mark_view_once_opened(&c(), &m("m1")).unwrap().0);
 
     let mut resent = item.clone();
     resent.kept = false;
@@ -460,7 +460,7 @@ fn wipe_pending_survives_reopen_and_keeps_account_owner_none() {
     let path = dir.join("app.db");
     {
         let store = SqliteChatStore::open(&path).unwrap();
-        assert!(!store.get_wipe_pending().unwrap());
+        assert!(!store.get_wipe_flags().unwrap().wipe_media);
         store
             .set_account_owner(&crate::storage::AccountOwner {
                 pn: Some("1555@s.whatsapp.net".into()),
@@ -468,14 +468,14 @@ fn wipe_pending_survives_reopen_and_keeps_account_owner_none() {
             })
             .unwrap();
         store.clear_account_data().unwrap();
-        assert!(store.get_wipe_pending().unwrap());
+        assert!(store.get_wipe_flags().unwrap().wipe_media);
         assert_eq!(store.get_account_owner().unwrap(), None);
     }
     let reopened = SqliteChatStore::open(&path).unwrap();
-    assert!(reopened.get_wipe_pending().unwrap());
+    assert!(reopened.get_wipe_flags().unwrap().wipe_media);
     assert_eq!(reopened.get_account_owner().unwrap(), None);
-    reopened.set_wipe_pending(false).unwrap();
-    assert!(!reopened.get_wipe_pending().unwrap());
+    reopened.set_wipe_flags(crate::storage::WipeFlags::default()).unwrap();
+    assert!(!reopened.get_wipe_flags().unwrap().wipe_media);
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -521,12 +521,12 @@ fn opening_and_scrubbing_view_once_redacts_existing_reply_quotes() {
         .upsert_messages(&[vo_open, vo_scrub, r_open, r_scrub])
         .unwrap();
 
-    assert!(store.mark_view_once_opened(&cid, &m("vo-open")).unwrap());
+    assert!(store.mark_view_once_opened(&cid, &m("vo-open")).unwrap().0);
     let quote_open = store.get_message(&cid, &m("r-open")).unwrap().unwrap().reply_to.unwrap();
     assert_eq!(quote_open.preview, "Photo");
     assert!(quote_open.thumbnail_path.is_none());
 
-    assert!(store.scrub_view_once_media(&cid, &m("vo-scrub")).unwrap());
+    assert!(store.scrub_view_once_media(&cid, &m("vo-scrub")).unwrap().0);
     let quote_scrub = store.get_message(&cid, &m("r-scrub")).unwrap().unwrap().reply_to.unwrap();
     assert_eq!(quote_scrub.preview, "Voice message");
     assert!(quote_scrub.thumbnail_path.is_none());
@@ -652,15 +652,15 @@ fn delete_chat_removes_group_and_message_deletes_prune_community_comments() {
     for p in ["p-del", "p-mark", "p-clear", "p-exp", "p-keep"] {
         store.upsert_community_comment(&comment(p, &format!("c-{p}"))).unwrap();
     }
-    assert!(store.delete_message(&gid, &m("p-del")).unwrap());
+    assert!(store.delete_message(&gid, &m("p-del")).unwrap().0);
     assert!(store.list_community_comments(&gid, &m("p-del")).unwrap().is_empty());
     assert!(store.mark_deleted(&gid, &m("p-mark")).unwrap());
     assert!(store.list_community_comments(&gid, &m("p-mark")).unwrap().is_empty());
-    assert_eq!(store.clear_messages_before(&gid, 35, true).unwrap(), 2);
+    assert_eq!(store.clear_messages_before(&gid, 35, true).unwrap().0, 2);
     assert!(store.list_community_comments(&gid, &m("p-clear")).unwrap().is_empty());
-    assert!(store.delete_expired_message(&gid, &m("p-exp"), &[], 100).unwrap());
+    assert!(store.delete_expired_message(&gid, &m("p-exp"), &[], 100).unwrap().0);
     assert!(store.list_community_comments(&gid, &m("p-exp")).unwrap().is_empty());
     assert_eq!(store.list_community_comments(&gid, &m("p-keep")).unwrap().len(), 1);
-    assert!(store.delete_chat(&gid).unwrap());
+    assert!(store.delete_chat(&gid).unwrap().0);
     assert!(store.get_group(&gid).unwrap().is_none());
 }

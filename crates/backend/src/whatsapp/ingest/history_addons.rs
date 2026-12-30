@@ -98,7 +98,7 @@ pub(super) fn scrub_history_view_once_ids(
             continue;
         }
         if let Some((scrubbed, quotes)) =
-            core.checked(core.store.scrub_view_once_media_collecting_quotes(chat, id))
+            core.checked(core.store.scrub_view_once_media(chat, id))
             && scrubbed
         {
             scrubbed_ids.push(id.clone());

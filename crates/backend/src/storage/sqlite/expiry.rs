@@ -82,10 +82,6 @@ impl SqliteChatStore {
         Ok(out)
     }
 
-    pub fn expired_chat_ids(&self, now: i64) -> Result<Vec<ChatId>> {
-        expired_chat_ids_conn(&self.read_conn(), now)
-    }
-
     pub fn next_expiration(&self, now: i64) -> Result<Option<i64>> {
         let conn = self.read_conn();
         let start = expiry_start_sql("");

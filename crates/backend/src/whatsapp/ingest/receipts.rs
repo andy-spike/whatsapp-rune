@@ -69,8 +69,9 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
                 receipt_newest = message.timestamp;
             }
             if message.outgoing && message.view_once {
-                view_once_scrubbed =
-                    core.checked(core.store.scrub_view_once_media(&chat, &msg_id)) == Some(true);
+                view_once_scrubbed = core
+                    .checked(core.store.scrub_view_once_media(&chat, &msg_id))
+                    .is_some_and(|(scrubbed, _)| scrubbed);
             } else if message.outgoing {
                 let _ = core.checked(core.store.strip_raw_message_quote(&chat, &msg_id));
             }
@@ -459,7 +460,7 @@ fn receipt_elsewhere(
                     if scrub_view_once
                         && message.view_once
                         && let Some((scrubbed, quotes)) =
-                            core.checked(core.store.scrub_view_once_media_collecting_quotes(chat, id))
+                            core.checked(core.store.scrub_view_once_media(chat, id))
                         && scrubbed
                     {
                         scrubbed_ids.push(id.clone());
@@ -536,7 +537,7 @@ pub(super) fn replay_read_self(
         if scrub_view_once
             && message.as_ref().is_some_and(|m| m.view_once)
             && let Some((scrubbed, quotes)) =
-                core.checked(core.store.scrub_view_once_media_collecting_quotes(chat, target))
+                core.checked(core.store.scrub_view_once_media(chat, target))
             && scrubbed
         {
             scrubbed_ids.push(target.clone());

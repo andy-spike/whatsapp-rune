@@ -165,7 +165,7 @@ fn expired_message_tombstones_lifecycle_merge_delete_wipe_and_backup() {
     assert!(!store.is_message_expired(&cid, &m("e1"), 149).unwrap());
     assert!(store.is_message_expired(&cid, &m("e1"), 150).unwrap());
 
-    assert!(store.delete_expired_message(&cid, &m("e1"), &[], 150).unwrap());
+    assert!(store.delete_expired_message(&cid, &m("e1"), &[], 150).unwrap().0);
     assert!(store.get_message(&cid, &m("e1")).unwrap().is_none());
     assert!(store.is_message_expired(&cid, &m("e1"), 10).unwrap());
 
@@ -180,7 +180,7 @@ fn expired_message_tombstones_lifecycle_merge_delete_wipe_and_backup() {
     let eph2 = expiring_msg(&cid.0, "e2", 1_000_000, 10, 0);
     store.upsert_message(&eph2).unwrap();
     let later_now = 1_000 + 180 * 86_400 + 10;
-    assert!(store.delete_expired_message(&cid, &m("e2"), &[], later_now).unwrap());
+    assert!(store.delete_expired_message(&cid, &m("e2"), &[], later_now).unwrap().0);
     assert!(!store.is_message_expired(&cid, &m("stale"), later_now).unwrap());
     assert!(store.is_message_expired(&cid, &m("e2"), later_now).unwrap());
 
@@ -203,8 +203,8 @@ fn expired_message_tombstones_lifecycle_merge_delete_wipe_and_backup() {
     let e_lid = expiring_msg(&lid.0, "shared", 100, 10, 0);
     let e_pn = expiring_msg(&pn.0, "shared", 100, 10, 0);
     store.upsert_messages(&[e_lid, e_pn]).unwrap();
-    assert!(store.delete_expired_message(&lid, &m("shared"), &[], 300).unwrap());
-    assert!(store.delete_expired_message(&pn, &m("shared"), &[], 200).unwrap());
+    assert!(store.delete_expired_message(&lid, &m("shared"), &[], 300).unwrap().0);
+    assert!(store.delete_expired_message(&pn, &m("shared"), &[], 200).unwrap().0);
     assert!(store.list_unmerged_lid_pairs().unwrap().contains(&(lid.0.clone(), pn.0.clone())));
     let _ = store.merge_chat_atomic(&lid, &pn).unwrap();
     assert!(!store.is_message_expired(&lid, &m("shared"), 300).unwrap());
@@ -219,7 +219,7 @@ fn expired_message_tombstones_lifecycle_merge_delete_wipe_and_backup() {
         .unwrap();
     assert_eq!(merged_at, 300);
 
-    assert!(store.delete_chat(&pn).unwrap());
+    assert!(store.delete_chat(&pn).unwrap().0);
     assert!(!store.is_message_expired(&pn, &m("shared"), 300).unwrap());
 
     assert!(store.is_message_expired(&cid, &m("e2"), later_now).unwrap());
@@ -238,7 +238,7 @@ fn has_deleted_message_tombstone_sqlite() {
     msg.chat_id = cid.clone();
     s.upsert_message(&msg).unwrap();
     assert!(!s.has_deleted_message_tombstone(&cid, &m("d1")).unwrap());
-    assert!(s.delete_message(&cid, &m("d1")).unwrap());
+    assert!(s.delete_message(&cid, &m("d1")).unwrap().0);
     assert!(s.has_deleted_message_tombstone(&cid, &m("d1")).unwrap());
     assert!(!s.has_deleted_message_tombstone(&cid, &m("missing")).unwrap());
 }
@@ -329,14 +329,14 @@ fn view_once_open_and_scrub_collect_quoting_pairs_sqlite() {
 
     s.upsert_messages(&[vo_open, vo_scrub, q_open_same, q_open_cross, q_scrub_same]).unwrap();
 
-    let (opened, mut open_quotes) = s.mark_view_once_opened_collecting_quotes(&c1, &m("vo-open")).unwrap();
+    let (opened, mut open_quotes) = s.mark_view_once_opened(&c1, &m("vo-open")).unwrap();
     assert!(opened);
     open_quotes.sort();
     let mut expected_open = vec![(c1.clone(), m("q-open-same")), (c2.clone(), m("q-open-cross"))];
     expected_open.sort();
     assert_eq!(open_quotes, expected_open);
 
-    let (scrubbed, scrub_quotes) = s.scrub_view_once_media_collecting_quotes(&c1, &m("vo-scrub")).unwrap();
+    let (scrubbed, scrub_quotes) = s.scrub_view_once_media(&c1, &m("vo-scrub")).unwrap();
     assert!(scrubbed);
     assert_eq!(scrub_quotes, vec![(c1.clone(), m("q-scrub-same"))]);
 

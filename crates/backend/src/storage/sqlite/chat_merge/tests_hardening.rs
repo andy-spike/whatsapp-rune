@@ -96,7 +96,7 @@ fn merge_preserves_edited_at_reaction_timestamps_tombstones_deferred_flags_and_g
     moved.outgoing = false;
     moved.sender_id = lid_user.clone();
     store.upsert_message(&moved).unwrap();
-    assert!(store.update_body_at(&lid, &m("mv1"), "edited-mv", 555).unwrap());
+    assert!(store.update_body(&lid, &m("mv1"), "edited-mv", None, 555).unwrap());
     assert!(
         store
             .set_reaction_at(&lid, &m("mv1"), &reaction(lid.as_str(), ""), 600)
@@ -112,8 +112,8 @@ fn merge_preserves_edited_at_reaction_timestamps_tombstones_deferred_flags_and_g
     dup_lid.outgoing = false;
     dup_lid.sender_id = lid_user.clone();
     store.upsert_messages(&[dup_pn, dup_lid]).unwrap();
-    assert!(store.update_body_at(&pn, &m("dup1"), "old-edit", 200).unwrap());
-    assert!(store.update_body_at(&lid, &m("dup1"), "new-edit", 700).unwrap());
+    assert!(store.update_body(&pn, &m("dup1"), "old-edit", None, 200).unwrap());
+    assert!(store.update_body(&lid, &m("dup1"), "new-edit", None, 700).unwrap());
     assert!(
         store
             .set_reaction_at(&pn, &m("dup1"), &reaction(pn.as_str(), "❤️"), 100)
@@ -212,7 +212,7 @@ fn merge_migrates_orphaned_lid_messages_remaps_dm_sender_and_detects_call_peer()
     store.set_raw_message(&lid, &m("orph1"), b"raw-orph").unwrap();
     store.set_wire_sender(&lid, &m("orph1"), lid.as_str()).unwrap();
     store.set_media_sha256(&lid, &m("orph1"), &[0x44; 32]).unwrap();
-    store.update_body_at(&lid, &m("orph1"), "orphan lid edited", 321).unwrap();
+    store.update_body(&lid, &m("orph1"), "orphan lid edited", None, 321).unwrap();
     store.set_message_label(&lid, &m("orph1"), "vip", true).unwrap();
     store
         .set_reaction_at(&lid, &m("orph1"), &reaction(lid.as_str(), "🔥"), 350)
@@ -278,7 +278,7 @@ fn merge_never_resurrects_scrubbed_rows_and_scrubs_when_propagating_erasure() {
     store.set_raw_message(&lid, &m("d-target"), b"ds-raw").unwrap();
     store.set_media_sha256(&lid, &m("d-target"), &[0x11; 32]).unwrap();
     assert!(store.mark_deleted(&pn, &m("d-target")).unwrap());
-    assert!(store.scrub_deleted_message(&pn, &m("d-target")).unwrap());
+    assert!(store.scrub_deleted_message(&pn, &m("d-target")).unwrap().0);
 
     let mut vo_target = image("v-target", "vo target");
     vo_target.chat_id = pn.clone();
@@ -300,7 +300,7 @@ fn merge_never_resurrects_scrubbed_rows_and_scrubs_when_propagating_erasure() {
     });
     store.upsert_messages(&[vo_target, vo_source]).unwrap();
     store.set_raw_message(&lid, &m("v-target"), b"vs-raw").unwrap();
-    assert!(store.mark_view_once_opened(&pn, &m("v-target")).unwrap());
+    assert!(store.mark_view_once_opened(&pn, &m("v-target")).unwrap().0);
 
     let mut prop_del_target = image("pd", "should be scrubbed");
     prop_del_target.chat_id = pn.clone();

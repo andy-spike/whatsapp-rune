@@ -341,7 +341,7 @@ fn restore_marks_resync_clears_queues_and_open_detects_interrupted_restore() {
     let store = SqliteChatStore::open(&db).unwrap();
     store.upsert_chat(&chat("c1", 10)).unwrap();
     store
-        .add_pending_read_receipt(&ChatId::new("c1"), None, &["m1".into()], 10)
+        .add_pending_read_receipt(&ChatId::new("c1"), None, &["m1".into()], None, 10)
         .unwrap();
     store.add_pending_unread_mark(&ChatId::new("c1"), 10).unwrap();
     store

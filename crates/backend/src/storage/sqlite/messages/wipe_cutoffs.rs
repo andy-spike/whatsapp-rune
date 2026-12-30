@@ -8,11 +8,6 @@ use crate::domain::{AppSettings, ChatId, MessageId, MessageKind, QuotedMessage};
 use crate::storage::{Result, WipeFlags};
 
 impl SqliteChatStore {
-    pub fn get_wipe_state(&self) -> Result<(bool, bool)> {
-        let flags = self.get_wipe_flags()?;
-        Ok((flags.wipe_media, flags.wipe_session))
-    }
-
     pub fn begin_logout_wipe(&self) -> Result<()> {
         self.conn().execute(
             "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 1, 1, 1)
@@ -58,16 +53,13 @@ impl SqliteChatStore {
         Ok(())
     }
 
-    pub fn set_wipe_pending(&self, pending: bool) -> Result<()> {
-        if pending {
-            super::super::pending_queues::set_wipe_pending(self, true)?;
-        } else {
-            self.conn().execute(
-                "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 0, 0, 0)
-                 ON CONFLICT (id) DO UPDATE SET wipe_db = 0, wipe_session = 0, wipe_pending = 0",
-                [],
-            )?;
-        }
+    #[cfg(test)]
+    pub fn set_wipe_flags(&self, flags: WipeFlags) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET wipe_db = ?1, wipe_session = ?2, wipe_pending = ?3",
+            params![flags.wipe_db, flags.wipe_session, flags.wipe_media],
+        )?;
         Ok(())
     }
 }
@@ -414,17 +406,13 @@ impl SqliteChatStore {
         Ok(())
     }
 
-    pub fn is_message_deleted_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    pub fn has_deleted_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         Ok(self
             .read_conn()
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2)",
             )?
             .query_row([&chat.0, &id.0], |row| row.get(0))?)
-    }
-
-    pub fn has_deleted_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.is_message_deleted_tombstone(chat, id)
     }
 
     pub fn strip_raw_message_quote(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {

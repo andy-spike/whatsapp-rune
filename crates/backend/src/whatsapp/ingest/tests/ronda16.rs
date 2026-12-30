@@ -589,7 +589,7 @@ fn neon_m1_ingest_comment_at_preserves_stanza_ephemeral_and_enforces_guards() {
     tomb_msg.ephemeral_start = server_now - 200;
     store.upsert_message(&tomb_msg).unwrap();
     let (deleted, _) = store
-        .delete_expired_message_collecting_quotes(
+        .delete_expired_message(
             &chat,
             &MessageId::new("C-TOMB"),
             &[],

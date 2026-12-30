@@ -16,7 +16,11 @@ pub(super) fn upsert_community_comment(
     store.with_tx(|tx| {
         let tombstoned: bool = tx
             .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2)",
+                "SELECT EXISTS(
+                     SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2
+                 ) OR EXISTS(
+                     SELECT 1 FROM expired_message_tombstones WHERE chat_id = ?1 AND message_id = ?2
+                 )",
             )?
             .query_row([&comment.chat_id.0, &comment.id.0], |row| row.get(0))?;
         if tombstoned {
@@ -217,19 +221,35 @@ pub(super) fn delete_expired_community_comments(
     now: i64,
 ) -> Result<Vec<(ChatId, MessageId)>> {
     store.with_tx(|tx| {
-        let mut stmt = tx.prepare_cached(
-            "DELETE FROM community_comments
-             WHERE ephemeral_expiration > 0
-               AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) > 0
-               AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration <= ?1
-             RETURNING chat_id, parent_message_id",
-        )?;
+        let deleted: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM community_comments
+                 WHERE ephemeral_expiration > 0
+                   AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) > 0
+                   AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration <= ?1
+                 RETURNING chat_id, parent_message_id, id",
+            )?;
+            let rows = stmt.query_map([now], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         let mut parents = std::collections::BTreeSet::new();
-        let rows = stmt.query_map([now], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        for row in rows {
-            parents.insert(row?);
+        if !deleted.is_empty() {
+            let mut insert_tombstone = tx.prepare_cached(
+                "INSERT INTO expired_message_tombstones (chat_id, message_id, expired_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (chat_id, message_id) DO UPDATE SET
+                     expired_at = MAX(expired_message_tombstones.expired_at, excluded.expired_at)",
+            )?;
+            for (chat_id, parent_id, id) in deleted {
+                insert_tombstone.execute(params![&chat_id, &id, now])?;
+                parents.insert((chat_id, parent_id));
+            }
         }
         Ok(parents
             .into_iter()

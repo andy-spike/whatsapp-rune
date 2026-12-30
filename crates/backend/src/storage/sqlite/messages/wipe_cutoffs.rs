@@ -98,7 +98,7 @@ fn has_draft_reply_json(tx: &Transaction<'_>) -> Result<bool> {
     )?)
 }
 
-pub(in crate::storage::sqlite) enum RawQuoteScrub {
+pub(crate) enum RawQuoteScrub {
     Unchanged,
     Scrubbed(Vec<u8>),
     Undecodable,
@@ -235,7 +235,7 @@ fn clear_quoted_message(msg: &mut wa::Message, depth: u32) -> bool {
     changed
 }
 
-pub(in crate::storage::sqlite) fn scrub_quoted_message_from_raw_proto(raw: &[u8]) -> RawQuoteScrub {
+pub(crate) fn scrub_quoted_message_from_raw_proto(raw: &[u8]) -> RawQuoteScrub {
     let Ok(mut msg) = <wa::Message as ProtoMessage>::decode_from_slice(raw) else {
         return RawQuoteScrub::Undecodable;
     };
@@ -311,6 +311,68 @@ pub(in crate::storage::sqlite) fn scrub_all_raw_proto_quotes_in_tx(
     Ok(scrubbed_count)
 }
 
+type ReplyRedactRow = (i64, String, String, String, Option<Vec<u8>>);
+
+fn apply_message_quote_redactions_in_tx(
+    tx: &Transaction<'_>,
+    rows: Vec<ReplyRedactRow>,
+    stub_preview: &str,
+) -> Result<Vec<(ChatId, MessageId)>> {
+    let mut redacted = Vec::new();
+    if rows.is_empty() {
+        return Ok(redacted);
+    }
+    let mut update_reply =
+        tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
+    let mut update_raw =
+        tx.prepare_cached("UPDATE messages SET raw_proto = ?2 WHERE row_id = ?1")?;
+    for (row_id, row_chat_id, row_msg_id, reply_json, raw_proto) in rows {
+        if let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json)
+            && (quote.preview != stub_preview || quote.thumbnail_path.is_some())
+        {
+            quote.preview = stub_preview.to_owned();
+            quote.thumbnail_path = None;
+            update_reply.execute(params![row_id, serde_json::to_string(&quote)?])?;
+            redacted.push((ChatId::new(row_chat_id), MessageId::new(row_msg_id)));
+        }
+        if let Some(bytes) = raw_proto {
+            match scrub_quoted_message_from_raw_proto(&bytes) {
+                RawQuoteScrub::Unchanged => {}
+                RawQuoteScrub::Scrubbed(scrubbed) => {
+                    update_raw.execute(params![row_id, scrubbed])?;
+                }
+                RawQuoteScrub::Undecodable => {
+                    update_raw.execute(params![row_id, Option::<Vec<u8>>::None])?;
+                }
+            }
+        }
+    }
+    Ok(redacted)
+}
+
+fn apply_draft_quote_redactions_in_tx(
+    tx: &Transaction<'_>,
+    draft_rows: Vec<(String, String)>,
+    stub_preview: &str,
+) -> Result<()> {
+    if draft_rows.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = tx.prepare_cached("UPDATE drafts SET reply_json = ?2 WHERE chat_id = ?1")?;
+    for (draft_chat_id, reply_json) in draft_rows {
+        let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json) else {
+            continue;
+        };
+        if quote.preview == stub_preview && quote.thumbnail_path.is_none() {
+            continue;
+        }
+        quote.preview = stub_preview.to_owned();
+        quote.thumbnail_path = None;
+        stmt.execute(params![draft_chat_id, serde_json::to_string(&quote)?])?;
+    }
+    Ok(())
+}
+
 pub(in crate::storage::sqlite) fn redact_replies_and_drafts_in_tx(
     tx: &Transaction<'_>,
     chat_id: &str,
@@ -332,7 +394,6 @@ pub(in crate::storage::sqlite) fn redact_replies_and_drafts_in_tx(
                OR json_extract(reply_json, '$.remote_jid') = ?1
            )"
     );
-    type ReplyRedactRow = (i64, String, String, String, Option<Vec<u8>>);
     let rows: Vec<ReplyRedactRow> = {
         let mut stmt = tx.prepare_cached(&select_sql)?;
         let mapped = stmt.query_map([chat_id, target_id], |row| {
@@ -346,34 +407,7 @@ pub(in crate::storage::sqlite) fn redact_replies_and_drafts_in_tx(
         })?;
         mapped.collect::<rusqlite::Result<_>>()?
     };
-    let mut redacted = Vec::new();
-    if !rows.is_empty() {
-        let mut update_reply =
-            tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
-        let mut update_raw =
-            tx.prepare_cached("UPDATE messages SET raw_proto = ?2 WHERE row_id = ?1")?;
-        for (row_id, row_chat_id, row_msg_id, reply_json, raw_proto) in rows {
-            if let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json)
-                && (quote.preview != stub_preview || quote.thumbnail_path.is_some())
-            {
-                quote.preview = stub_preview.to_owned();
-                quote.thumbnail_path = None;
-                update_reply.execute(params![row_id, serde_json::to_string(&quote)?])?;
-                redacted.push((ChatId::new(row_chat_id), MessageId::new(row_msg_id)));
-            }
-            if let Some(bytes) = raw_proto {
-                match scrub_quoted_message_from_raw_proto(&bytes) {
-                    RawQuoteScrub::Unchanged => {}
-                    RawQuoteScrub::Scrubbed(scrubbed) => {
-                        update_raw.execute(params![row_id, scrubbed])?;
-                    }
-                    RawQuoteScrub::Undecodable => {
-                        update_raw.execute(params![row_id, Option::<Vec<u8>>::None])?;
-                    }
-                }
-            }
-        }
-    }
+    let redacted = apply_message_quote_redactions_in_tx(tx, rows, stub_preview)?;
     if has_draft_reply_json(tx)? {
         let draft_rows: Vec<(String, String)> = {
             let mut stmt = tx.prepare_cached(
@@ -390,21 +424,53 @@ pub(in crate::storage::sqlite) fn redact_replies_and_drafts_in_tx(
             })?;
             mapped.collect::<rusqlite::Result<_>>()?
         };
-        if !draft_rows.is_empty() {
-            let mut stmt =
-                tx.prepare_cached("UPDATE drafts SET reply_json = ?2 WHERE chat_id = ?1")?;
-            for (draft_chat_id, reply_json) in draft_rows {
-                let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json) else {
-                    continue;
-                };
-                if quote.preview == stub_preview && quote.thumbnail_path.is_none() {
-                    continue;
-                }
-                quote.preview = stub_preview.to_owned();
-                quote.thumbnail_path = None;
-                stmt.execute(params![draft_chat_id, serde_json::to_string(&quote)?])?;
-            }
-        }
+        apply_draft_quote_redactions_in_tx(tx, draft_rows, stub_preview)?;
+    }
+    Ok(redacted)
+}
+
+pub(in crate::storage::sqlite) fn redact_cross_chat_replies_for_chat_in_tx(
+    tx: &Transaction<'_>,
+    deleted_chat_id: &str,
+    stub_preview: &str,
+) -> Result<Vec<(ChatId, MessageId)>> {
+    let has_raw_proto: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'raw_proto')",
+        [],
+        |row| row.get(0),
+    )?;
+    let raw_col = if has_raw_proto { "raw_proto" } else { "NULL" };
+    let select_sql = format!(
+        "SELECT row_id, chat_id, id, reply_json, {raw_col} FROM messages
+         WHERE reply_json IS NOT NULL
+           AND json_extract(reply_json, '$.remote_jid') = ?1
+           AND chat_id != ?1"
+    );
+    let rows: Vec<ReplyRedactRow> = {
+        let mut stmt = tx.prepare_cached(&select_sql)?;
+        let mapped = stmt.query_map([deleted_chat_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    let redacted = apply_message_quote_redactions_in_tx(tx, rows, stub_preview)?;
+    if has_draft_reply_json(tx)? {
+        let draft_rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT chat_id, reply_json FROM drafts
+                 WHERE reply_json IS NOT NULL
+                   AND json_extract(reply_json, '$.remote_jid') = ?1",
+            )?;
+            let mapped = stmt.query_map([deleted_chat_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+        apply_draft_quote_redactions_in_tx(tx, draft_rows, stub_preview)?;
     }
     Ok(redacted)
 }
@@ -492,6 +558,38 @@ pub(in crate::storage::sqlite) fn is_message_deleted_tombstone(
             "SELECT EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2)",
         )?
         .query_row([&chat.0, &id.0], |row| row.get(0))?)
+}
+
+pub(in crate::storage::sqlite) fn strip_raw_message_quote(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
+    store.with_tx(|tx| {
+        let raw: Option<Vec<u8>> = tx
+            .prepare_cached(
+                "SELECT raw_proto FROM messages
+                 WHERE chat_id = ?1 AND id = ?2 AND raw_proto IS NOT NULL",
+            )?
+            .query_row([&chat.0, &id.0], |row| row.get(0))
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(false);
+        };
+        match scrub_quoted_message_from_raw_proto(&raw) {
+            RawQuoteScrub::Unchanged => Ok(false),
+            RawQuoteScrub::Scrubbed(bytes) => {
+                tx.prepare_cached("UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2")?
+                    .execute(params![&chat.0, &id.0, bytes])?;
+                Ok(true)
+            }
+            RawQuoteScrub::Undecodable => {
+                tx.prepare_cached("UPDATE messages SET raw_proto = NULL WHERE chat_id = ?1 AND id = ?2")?
+                    .execute(params![&chat.0, &id.0])?;
+                Ok(true)
+            }
+        }
+    })
 }
 
 pub(in crate::storage::sqlite) fn list_deleted_tombstones(

@@ -43,7 +43,7 @@ impl ChatStore for MemStore {
             summary
         }))
     }
-    fn delete_chat(&self, chat: &ChatId) -> Result<bool> { let mut d = self.data(); d.deleted_tombstones.retain(|(c, _), _| c != chat); d.expired_tombstones.retain(|(c, _), _| c != chat); drop(d); self.delete_chat_impl(chat) }
+    fn delete_chat(&self, chat: &ChatId) -> Result<bool> { self.delete_chat_impl(chat) }
     fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
         let result = self.merge_chat_atomic_impl(from, into);
         if from != into && result.is_ok() {
@@ -98,6 +98,7 @@ impl ChatStore for MemStore {
                 cur.scheduled_at = env.scheduled_at;
                 cur.raw_proto.clone_from(&env.raw_proto);
                 cur.created_at = env.created_at;
+                cur.ephemeral_expiration = env.ephemeral_expiration;
             }
             Some(_) => {}
             None => {
@@ -126,6 +127,12 @@ impl ChatStore for MemStore {
     fn delete_pending_scheduled_reveal_for_chat(&self, c: Option<&ChatId>, k: &str) -> Result<bool> { Ok(self.data().pending_scheduled_reveals.remove(&Self::scheduled_key(c.map_or("", ChatId::as_str), k)).is_some()) }
     fn take_pending_scheduled_reveal(&self, k: &str) -> Result<Option<PendingScheduledReveal>> { self.take_pending_scheduled_reveal_impl(k) }
     fn get_scheduled_by_reveal(&self, k: &str) -> Result<Option<ScheduledMessageItem>> { self.get_scheduled_by_reveal_impl(k) }
+    fn save_scheduled_message(&self, item: &ScheduledMessageItem) -> Result<()> { self.data().scheduled_messages.insert(item.id.clone(), item.clone()); Ok(()) }
+    fn list_scheduled_messages(&self, chat: Option<&ChatId>) -> Result<Vec<ScheduledMessageItem>> {
+        let mut items: Vec<_> = self.data().scheduled_messages.values().filter(|i| chat.is_none_or(|c| &i.chat_id == c)).cloned().collect();
+        items.sort_by(|a, b| a.send_at.cmp(&b.send_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(items)
+    }
     fn add_pending_read_receipt(&self, c: &ChatId, s: Option<&str>, ids: &[String], at: i64) -> Result<()> { self.add_pending_read_receipt_impl(c, s, ids, at) }
     fn add_pending_read_receipt_with_range(&self, c: &ChatId, s: Option<&str>, ids: &[String], r: Option<&OfflineMessageRange>, at: i64) -> Result<i64> { self.add_pending_read_receipt_with_range_impl(c, s, ids, r, at) }
     fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> { self.list_pending_read_receipts_impl() }
@@ -306,24 +313,7 @@ impl ChatStore for MemStore {
                 )
         }))
     }
-    fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        let key = (chat.clone(), id.clone());
-        let now = self.effective_now_impl();
-        let mut data = self.data();
-        data.receipts.retain(|(c, m, _), _| !(c == chat && m == id));
-        data.raw.remove(&key);
-        data.media_sha256.remove(&key);
-        data.row_ids.remove(&key);
-        data.message_labels.retain(|(c, m, _)| !(c == chat && m == id));
-        let removed = data.messages.remove(&key).is_some();
-        if removed {
-            data.deleted_tombstones
-                .entry(key)
-                .and_modify(|cur| *cur = (*cur).max(now))
-                .or_insert(now);
-        }
-        Ok(removed)
-    }
+    fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.delete_message_collecting_quotes_impl(chat, id).map(|(r, _)| r) }
     fn is_message_deleted_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         Ok(self.data().deleted_tombstones.contains_key(&(chat.clone(), id.clone())))
     }
@@ -790,6 +780,10 @@ impl ChatStoreExtras for MemStore {
         data.raw.remove(&key); data.media_sha256.remove(&key);
         Ok((true, super::store_data::redact_replies_in_mem(&mut data, chat, id, stub)))
     }
+    fn delete_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> { self.delete_message_collecting_quotes_impl(chat, id) }
+    fn clear_messages_before_collecting_quotes(&self, chat: &ChatId, up_to_ts: i64, delete_starred: bool) -> Result<(usize, Vec<(ChatId, MessageId)>)> { self.clear_messages_before_collecting_quotes_impl(chat, up_to_ts, delete_starred) }
+    fn delete_chat_collecting_quotes(&self, chat: &ChatId) -> Result<(bool, Vec<(ChatId, MessageId)>)> { self.delete_chat_collecting_quotes_impl(chat) }
+    fn strip_raw_message_quote(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.strip_raw_message_quote_impl(chat, id) }
 }
 fn wipe_mem(store: &MemStore, wipe_session: bool) -> Result<()> {
     let mut data = store.data(); let mut settings = data.settings.clone(); settings.reset_account_scoped();

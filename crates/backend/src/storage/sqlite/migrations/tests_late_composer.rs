@@ -118,6 +118,7 @@ fn migrate_v35_to_v36_adds_scheduled_state_and_defaults_old_rows() {
         reveal_key: vec![1; 32],
         created_at: 100,
         state: ScheduledState::Unconfirmed,
+        ephemeral_expiration: 0,
     };
     reopened.save_scheduled_message(&item).unwrap();
     let loaded = reopened

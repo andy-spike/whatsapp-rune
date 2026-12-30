@@ -344,6 +344,7 @@ fn memstore_mirrors_tombstones_scheduled_guard_and_deleted_update_body_at() {
         scheduled_at: 20,
         raw_proto: vec![1],
         created_at: 11,
+        ephemeral_expiration: 0,
     };
     mem.save_incoming_scheduled_envelope(&ana).unwrap();
     let bob = IncomingScheduledEnvelope {

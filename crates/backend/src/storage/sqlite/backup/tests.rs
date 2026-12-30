@@ -723,7 +723,7 @@ fn open_removes_partials_migration_scrubs_and_auto_clears_transient_with_plain_l
     store.upsert_messages(&[kept, img, eph, vo]).unwrap();
     store.upsert_status(&status_item("st1", "u@s.whatsapp.net", 10, StatusContent::Text { text: "st".into(), background_argb: 1, font: 0 }), None).unwrap();
     store.stage_history_chunk(&StagedHistoryKey { chat: "c1".into(), sender: "u".into(), id: "ch1".into() }, &StagedHistoryMeta::default(), b"x", 10).unwrap();
-    store.save_incoming_scheduled_envelope(&IncomingScheduledEnvelope { reveal_key_id: "rk".into(), chat_id: c1.clone(), message_id: crate::domain::MessageId::new("sm1"), sender_id: UserId::new("u"), sender_name: "Ana".into(), wire_sender: None, outgoing: false, timestamp: 10, scheduled_at: 20, raw_proto: vec![1], created_at: 10 }).unwrap();
+    store.save_incoming_scheduled_envelope(&IncomingScheduledEnvelope { reveal_key_id: "rk".into(), chat_id: c1.clone(), message_id: crate::domain::MessageId::new("sm1"), sender_id: UserId::new("u"), sender_name: "Ana".into(), wire_sender: None, outgoing: false, timestamp: 10, scheduled_at: 20, raw_proto: vec![1], created_at: 10, ephemeral_expiration: 0 }).unwrap();
     store.save_pending_mutation(&PendingMutation { chat_id: c1.clone(), target_id: crate::domain::MessageId::new("img1"), author_id: UserId::new("u"), from_me: false, timestamp: 10, kind: PendingMutationKind::ReadSelf }).unwrap();
     drop(store);
     let legacy_partial = with_suffix(&db, PARTIAL_SUFFIX);

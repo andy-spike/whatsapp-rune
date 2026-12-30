@@ -530,6 +530,7 @@ fn seed_scheduled(s: &mut AppUiState) {
         reveal_key: vec![0; 32],
         created_at: now_ts(),
         state: crate::domain::ScheduledState::Scheduled,
+        ephemeral_expiration: 0,
     }, ScheduledMessageItem {
         id: MessageId::new("scheduled-2"),
         chat_id: chat.clone(),
@@ -539,6 +540,7 @@ fn seed_scheduled(s: &mut AppUiState) {
         reveal_key: vec![1; 32],
         created_at: now_ts(),
         state: crate::domain::ScheduledState::Unconfirmed,
+        ephemeral_expiration: 0,
     }];
     s.scheduled.list_dialog.open(chat);
 }

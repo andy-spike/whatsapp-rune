@@ -11,6 +11,16 @@ pub(super) struct AuxMergeOutcome {
     pub(super) deferred_from: Option<StoredChatFlags>,
 }
 
+pub(super) fn clear_last_message(chat: &mut ChatSummary) {
+    chat.last_message_preview.clear();
+    chat.last_message_ts = 0;
+    chat.last_mentions.clear();
+    chat.last_sender = None;
+    chat.last_media = None;
+    chat.last_message_outgoing = false;
+    chat.last_receipt = None;
+}
+
 pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(String, String)>> {
     let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(

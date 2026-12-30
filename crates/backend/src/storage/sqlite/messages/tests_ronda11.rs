@@ -548,6 +548,7 @@ fn neon_h2_migration_backup_clears_all_transient_tables() {
                 scheduled_at: 20,
                 raw_proto: vec![1],
                 created_at: 10,
+                ephemeral_expiration: 0,
             })
             .unwrap();
         store

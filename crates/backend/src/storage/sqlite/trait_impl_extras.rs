@@ -51,4 +51,32 @@ impl ChatStoreExtras for SqliteChatStore {
     ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         super::message_state::mark_view_once_opened_collecting_quotes(self, chat, id)
     }
+
+    fn delete_message_collecting_quotes(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        super::messages::delete_message_collecting_quotes(self, chat, id)
+    }
+
+    fn clear_messages_before_collecting_quotes(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<(usize, Vec<(ChatId, MessageId)>)> {
+        super::chats::clear_messages_before_collecting_quotes(self, chat, up_to_ts, delete_starred)
+    }
+
+    fn delete_chat_collecting_quotes(
+        &self,
+        chat: &ChatId,
+    ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        super::chats::delete_chat_collecting_quotes(self, chat)
+    }
+
+    fn strip_raw_message_quote(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        super::messages::wipe_cutoffs::strip_raw_message_quote(self, chat, id)
+    }
 }

@@ -320,11 +320,15 @@ pub(super) fn commit_history_conversation_with_secrets(
     })
 }
 
-pub(super) fn delete_message(
+pub(super) fn delete_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    delete_message_collecting_quotes(store, chat, id).map(|(deleted, _)| deleted)
+}
+
+pub(super) fn delete_message_collecting_quotes(
     store: &SqliteChatStore,
     chat: &ChatId,
     id: &MessageId,
-) -> Result<bool> {
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let now = store.query_now();
     store.with_tx(|tx| {
         type MediaRow = (String, Option<String>, Option<String>, Option<String>);
@@ -382,8 +386,10 @@ pub(super) fn delete_message(
             if !files.is_empty() {
                 super::pending_files::queue_unreferenced_files(tx, &files, now)?;
             }
+            let redacted = wipe_cutoffs::redact_replies_and_drafts_in_tx(tx, &chat.0, &id.0, "This message was deleted")?;
+            return Ok((true, redacted));
         }
-        Ok(changed > 0)
+        Ok((false, Vec::new()))
     })
 }
 
@@ -786,3 +792,5 @@ mod tests_ronda13;
 mod tests_ronda14;
 #[cfg(test)]
 mod tests_ronda15;
+#[cfg(test)]
+mod tests_ronda16;

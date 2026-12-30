@@ -89,6 +89,13 @@ pub(super) fn get_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<
 }
 
 pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool> {
+    delete_chat_collecting_quotes(store, chat).map(|(deleted, _)| deleted)
+}
+
+pub(super) fn delete_chat_collecting_quotes(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let now = store.query_now();
     store.with_tx(|tx| {
         let mut files = Vec::new();
@@ -166,10 +173,15 @@ pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool
         tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM groups WHERE id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
+        let redacted = super::messages::wipe_cutoffs::redact_cross_chat_replies_for_chat_in_tx(
+            tx,
+            &chat.0,
+            "This message was deleted",
+        )?;
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }
-        Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
+        Ok((tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0, redacted))
     })
 }
 
@@ -179,6 +191,16 @@ pub(super) fn clear_messages_before(
     up_to_ts: i64,
     delete_starred: bool,
 ) -> Result<usize> {
+    clear_messages_before_collecting_quotes(store, chat, up_to_ts, delete_starred)
+        .map(|(count, _)| count)
+}
+
+pub(super) fn clear_messages_before_collecting_quotes(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    up_to_ts: i64,
+    delete_starred: bool,
+) -> Result<(usize, Vec<(ChatId, MessageId)>)> {
     let now = store.query_now();
     store.with_tx(|tx| {
         let mut stmt = tx.prepare_cached(
@@ -241,10 +263,25 @@ pub(super) fn clear_messages_before(
                 [&chat.0],
             )?;
         }
+        let victim_ids: std::collections::HashSet<&str> =
+            victims.iter().map(|(_, id)| id.as_str()).collect();
+        let mut redacted = std::collections::BTreeSet::new();
+        for (_, msg_id) in &victims {
+            for pair in super::messages::wipe_cutoffs::redact_replies_and_drafts_in_tx(
+                tx,
+                &chat.0,
+                msg_id,
+                "This message was deleted",
+            )? {
+                if !(&pair.0 == chat && victim_ids.contains(pair.1.as_str())) {
+                    redacted.insert(pair);
+                }
+            }
+        }
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }
-        Ok(victims.len())
+        Ok((victims.len(), redacted.into_iter().collect()))
     })
 }
 
@@ -678,6 +715,7 @@ mod tests {
                 scheduled_at: 2,
                 raw_proto: vec![1],
                 created_at: 1,
+                ephemeral_expiration: 0,
             })
             .unwrap();
         store

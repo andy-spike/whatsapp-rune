@@ -276,6 +276,7 @@ pub struct IncomingScheduledEnvelope {
     pub scheduled_at: i64,
     pub raw_proto: Vec<u8>,
     pub created_at: i64,
+    pub ephemeral_expiration: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

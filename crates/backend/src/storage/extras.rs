@@ -56,4 +56,36 @@ pub trait ChatStoreExtras: Send + Sync {
         let _ = (chat, id);
         Ok((false, Vec::new()))
     }
+
+    fn delete_message_collecting_quotes(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let _ = (chat, id);
+        Ok((false, Vec::new()))
+    }
+
+    fn clear_messages_before_collecting_quotes(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<(usize, Vec<(ChatId, MessageId)>)> {
+        let _ = (chat, up_to_ts, delete_starred);
+        Ok((0, Vec::new()))
+    }
+
+    fn delete_chat_collecting_quotes(
+        &self,
+        chat: &ChatId,
+    ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let _ = chat;
+        Ok((false, Vec::new()))
+    }
+
+    fn strip_raw_message_quote(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let _ = (chat, id);
+        Ok(false)
+    }
 }

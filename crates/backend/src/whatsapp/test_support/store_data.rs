@@ -163,6 +163,103 @@ impl MemStore {
         });
         Ok(out)
     }
+
+    pub(crate) fn delete_message_collecting_quotes_impl(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let key = (chat.clone(), id.clone());
+        let now = self.effective_now_impl();
+        let mut data = self.data();
+        data.receipts.retain(|(c, m, _), _| !(c == chat && m == id));
+        data.raw.remove(&key);
+        data.media_sha256.remove(&key);
+        data.row_ids.remove(&key);
+        data.message_labels.retain(|(c, m, _)| !(c == chat && m == id));
+        let removed = data.messages.remove(&key).is_some();
+        let mut redacted = Vec::new();
+        if removed {
+            data.deleted_tombstones
+                .entry(key)
+                .and_modify(|cur| *cur = (*cur).max(now))
+                .or_insert(now);
+            redacted = redact_replies_in_mem(&mut data, chat, id, "This message was deleted");
+            scrub_raw_quotes_for_pairs(&mut data, &redacted);
+        }
+        Ok((removed, redacted))
+    }
+
+    pub(crate) fn clear_messages_before_collecting_quotes_impl(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<(usize, Vec<(ChatId, MessageId)>)> {
+        let mut data = self.data();
+        let before = data.messages.len();
+        let mut removed_ids = Vec::new();
+        data.messages.retain(|(c, id), m| {
+            let remove = c == chat && m.timestamp <= up_to_ts && (delete_starred || !m.starred);
+            if remove {
+                removed_ids.push(id.clone());
+            }
+            !remove
+        });
+        data.receipts
+            .retain(|(c, id, _), _| !(c == chat && removed_ids.contains(id)));
+        let removed_set: std::collections::HashSet<&MessageId> = removed_ids.iter().collect();
+        let mut redacted = std::collections::BTreeSet::new();
+        for id in &removed_ids {
+            for pair in redact_replies_in_mem(&mut data, chat, id, "This message was deleted") {
+                if !(&pair.0 == chat && removed_set.contains(&pair.1)) {
+                    redacted.insert(pair);
+                }
+            }
+        }
+        let redacted_vec: Vec<_> = redacted.into_iter().collect();
+        scrub_raw_quotes_for_pairs(&mut data, &redacted_vec);
+        Ok((before - data.messages.len(), redacted_vec))
+    }
+
+    pub(crate) fn strip_raw_message_quote_impl(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<bool> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        let Some(raw) = data.raw.get(&key).cloned() else {
+            return Ok(false);
+        };
+        match crate::storage::sqlite::scrub_quoted_message_from_raw_proto(&raw) {
+            crate::storage::sqlite::RawQuoteScrub::Unchanged => Ok(false),
+            crate::storage::sqlite::RawQuoteScrub::Scrubbed(bytes) => {
+                data.raw.insert(key, bytes);
+                Ok(true)
+            }
+            crate::storage::sqlite::RawQuoteScrub::Undecodable => {
+                data.raw.remove(&key);
+                Ok(true)
+            }
+        }
+    }
+}
+
+fn scrub_raw_quotes_for_pairs(data: &mut Data, pairs: &[(ChatId, MessageId)]) {
+    for pair in pairs {
+        if let Some(raw) = data.raw.get(pair).cloned() {
+            match crate::storage::sqlite::scrub_quoted_message_from_raw_proto(&raw) {
+                crate::storage::sqlite::RawQuoteScrub::Unchanged => {}
+                crate::storage::sqlite::RawQuoteScrub::Scrubbed(bytes) => {
+                    data.raw.insert(pair.clone(), bytes);
+                }
+                crate::storage::sqlite::RawQuoteScrub::Undecodable => {
+                    data.raw.remove(pair);
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn comment_is_expired(c: &CommentItem, now: i64) -> bool {
@@ -292,12 +389,54 @@ pub(super) fn redact_replies_in_mem(data: &mut Data, chat: &ChatId, id: &Message
             redacted.push((r_chat.clone(), r_id.clone()));
         }
     }
+    for (d_chat, draft) in data.drafts.iter_mut() {
+        let Some(quote) = draft.reply.as_mut() else { continue; };
+        let target_chat = quote.remote_jid.as_ref().unwrap_or(d_chat);
+        if target_chat == chat && &quote.message_id == id && (quote.preview != stub || quote.thumbnail_path.is_some()) {
+            quote.preview = stub.to_owned();
+            quote.thumbnail_path = None;
+        }
+    }
+    redacted
+}
+
+pub(super) fn redact_cross_chat_replies_for_chat_in_mem(
+    data: &mut Data,
+    deleted_chat: &ChatId,
+    stub: &str,
+) -> Vec<(ChatId, MessageId)> {
+    let mut redacted = Vec::new();
+    for ((r_chat, r_id), msg) in data.messages.iter_mut() {
+        if r_chat == deleted_chat {
+            continue;
+        }
+        let Some(quote) = msg.reply_to.as_mut() else { continue; };
+        if quote.remote_jid.as_ref() == Some(deleted_chat)
+            && (quote.preview != stub || quote.thumbnail_path.is_some())
+        {
+            quote.preview = stub.to_owned();
+            quote.thumbnail_path = None;
+            redacted.push((r_chat.clone(), r_id.clone()));
+        }
+    }
+    for draft in data.drafts.values_mut() {
+        let Some(quote) = draft.reply.as_mut() else { continue; };
+        if quote.remote_jid.as_ref() == Some(deleted_chat)
+            && (quote.preview != stub || quote.thumbnail_path.is_some())
+        {
+            quote.preview = stub.to_owned();
+            quote.thumbnail_path = None;
+        }
+    }
     redacted
 }
 
 pub(super) fn upsert_comment_in_mem(data: &mut Data, comment: &CommentItem) -> bool {
     let key = (comment.chat_id.clone(), comment.parent_message_id.clone(), comment.id.clone());
-    if data.deleted_tombstones.contains_key(&(comment.chat_id.clone(), comment.id.clone())) {
+    let tomb_key = (comment.chat_id.clone(), comment.id.clone());
+    if data.deleted_tombstones.contains_key(&tomb_key)
+        || data.expired_tombstones.contains_key(&tomb_key)
+    {
         return false;
     }
     if let Some(existing) = data.community_comments.get_mut(&key) {
@@ -359,13 +498,21 @@ pub(super) fn next_expiration_in_mem(data: &Data, now: i64) -> Option<i64> {
 
 pub(super) fn delete_expired_comments_in_mem(data: &mut Data, now: i64) -> Vec<(ChatId, MessageId)> {
     let mut parents = std::collections::BTreeSet::new();
+    let mut expired_keys = Vec::new();
     data.community_comments.retain(|_, c| {
         if comment_is_expired(c, now) {
             parents.insert((c.chat_id.clone(), c.parent_message_id.clone()));
+            expired_keys.push((c.chat_id.clone(), c.id.clone()));
             false
         } else {
             true
         }
     });
+    for key in expired_keys {
+        data.expired_tombstones
+            .entry(key)
+            .and_modify(|cur| *cur = (*cur).max(now))
+            .or_insert(now);
+    }
     parents.into_iter().collect()
 }

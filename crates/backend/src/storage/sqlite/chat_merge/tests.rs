@@ -405,6 +405,7 @@ fn merge_migrates_scheduled_call_logs_receipts_title_and_newer_chat_theme() {
             reveal_key: vec![1; 32],
             created_at: 100,
             state: ScheduledState::Scheduled,
+            ephemeral_expiration: 0,
         })
         .unwrap();
 
@@ -710,7 +711,7 @@ fn orphan_lid_merge_migrates_aux_tables_contacts_status_and_group_remaps() {
     store.save_incoming_scheduled_envelope(&IncomingScheduledEnvelope {
         reveal_key_id: "e1".into(), chat_id: lid.clone(), message_id: m("em1"),
         sender_id: lid_user.clone(), sender_name: "Ana".into(), wire_sender: None,
-        outgoing: false, timestamp: 1, scheduled_at: 2, raw_proto: vec![7], created_at: 1,
+        outgoing: false, timestamp: 1, scheduled_at: 2, raw_proto: vec![7], created_at: 1, ephemeral_expiration: 0,
     }).unwrap();
     store.save_pending_scheduled_reveal(&PendingScheduledReveal {
         reveal_key_id: "r1".into(), chat_id: Some(lid.clone()), reveal_key: vec![8],

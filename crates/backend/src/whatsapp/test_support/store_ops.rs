@@ -20,6 +20,7 @@ impl MemStore {
         from: &ChatId,
         into: &ChatId,
     ) -> Result<Option<(ChatSummary, bool)>> {
+        let now = self.effective_now_impl();
         let mut data = self.data();
         if from != into {
             super::store_data::merge_drafts_in_mem(&mut data, from, into);
@@ -100,6 +101,12 @@ impl MemStore {
                     }
                 }
                 let target_key = (into.clone(), msg.id.clone());
+                if data.deleted_tombstones.contains_key(&target_key)
+                    || data.expired_tombstones.contains_key(&target_key)
+                    || super::store_data::message_is_expired(&msg, now)
+                {
+                    continue;
+                }
                 let target_has_wire = data.wire_senders.contains_key(&target_key);
                 let mut replace_raw = None;
                 let mut replace_wire = None;
@@ -212,6 +219,36 @@ impl MemStore {
             },
         };
         let mut merged = merged;
+        if let Some(newest) = data
+            .messages
+            .values()
+            .filter(|m| &m.chat_id == into && !super::store_data::message_is_expired(m, now))
+            .max_by_key(|m| m.cursor())
+        {
+            merged.last_message_preview = if newest.deleted {
+                "This message was deleted".to_owned()
+            } else {
+                newest.preview()
+            };
+            merged.last_mentions = if newest.deleted {
+                Vec::new()
+            } else {
+                newest.mentions.clone()
+            };
+            merged.last_sender = last_sender_of(newest);
+            merged.last_media = MediaPreview::of(newest);
+            merged.last_message_ts = newest.timestamp;
+            merged.last_message_outgoing = newest.outgoing;
+            merged.last_receipt = newest.outgoing.then_some(newest.receipt);
+        } else {
+            merged.last_message_preview.clear();
+            merged.last_message_ts = 0;
+            merged.last_mentions.clear();
+            merged.last_sender = None;
+            merged.last_media = None;
+            merged.last_message_outgoing = false;
+            merged.last_receipt = None;
+        }
         merged.label_ids = data.chat_labels.get(into).cloned().unwrap_or_default();
         data.chats.insert(into.clone(), merged.clone());
         super::store_data::remap_remote_quotes_in_mem(&mut data, from, into);
@@ -224,19 +261,8 @@ impl MemStore {
         up_to_ts: i64,
         delete_starred: bool,
     ) -> Result<usize> {
-        let mut data = self.data();
-        let before = data.messages.len();
-        let mut removed_ids = Vec::new();
-        data.messages.retain(|(c, id), m| {
-            let remove = c == chat && m.timestamp <= up_to_ts && (delete_starred || !m.starred);
-            if remove {
-                removed_ids.push(id.clone());
-            }
-            !remove
-        });
-        data.receipts
-            .retain(|(c, id, _), _| !(c == chat && removed_ids.contains(id)));
-        Ok(before - data.messages.len())
+        self.clear_messages_before_collecting_quotes_impl(chat, up_to_ts, delete_starred)
+            .map(|(count, _)| count)
     }
 
     pub(crate) fn list_messages_around_impl(

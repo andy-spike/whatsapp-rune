@@ -162,6 +162,7 @@ fn clear_account_data_empties_tables_sanitizes_settings_and_tracks_wipe_session(
         reveal_key: vec![1; 32],
         created_at: 15,
         state: ScheduledState::Scheduled,
+        ephemeral_expiration: 0,
     })
     .unwrap();
     db.set_reaction(&chat_id, &message_id, &reaction("u", "ok"))
@@ -312,6 +313,7 @@ fn clear_account_data_empties_tables_sanitizes_settings_and_tracks_wipe_session(
         scheduled_at: 200,
         raw_proto: vec![1, 2],
         created_at: 16,
+        ephemeral_expiration: 0,
     })
     .unwrap();
     db.save_pending_scheduled_reveal(&crate::storage::PendingScheduledReveal {

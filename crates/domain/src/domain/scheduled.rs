@@ -40,4 +40,6 @@ pub struct ScheduledMessageItem {
     pub created_at: i64,
     #[serde(default)]
     pub state: ScheduledState,
+    #[serde(default)]
+    pub ephemeral_expiration: u32,
 }

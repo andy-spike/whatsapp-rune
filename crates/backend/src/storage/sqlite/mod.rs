@@ -41,3 +41,7 @@ mod track_d_tests;
 
 pub use store::SqliteChatStore;
 pub(crate) use self::messages::wipe_cutoffs::strip_quoted_message_from_raw_proto;
+#[cfg(test)]
+pub(crate) use self::messages::wipe_cutoffs::{
+    RawQuoteScrub, scrub_quoted_message_from_raw_proto,
+};

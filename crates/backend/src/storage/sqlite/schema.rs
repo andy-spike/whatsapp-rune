@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 51;
+pub(super) const SCHEMA_VERSION: u32 = 52;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -185,14 +185,15 @@ CREATE TABLE drafts (
 );
 
 CREATE TABLE scheduled_messages (
-    id            TEXT PRIMARY KEY NOT NULL,
-    chat_id       TEXT NOT NULL,
-    preview       TEXT NOT NULL,
-    send_at       INTEGER NOT NULL,
-    reveal_key_id TEXT NOT NULL,
-    reveal_key    BLOB NOT NULL,
-    created_at    INTEGER NOT NULL,
-    state         TEXT NOT NULL DEFAULT 'scheduled'
+    id                   TEXT PRIMARY KEY NOT NULL,
+    chat_id              TEXT NOT NULL,
+    preview              TEXT NOT NULL,
+    send_at              INTEGER NOT NULL,
+    reveal_key_id        TEXT NOT NULL,
+    reveal_key           BLOB NOT NULL,
+    created_at           INTEGER NOT NULL,
+    state                TEXT NOT NULL DEFAULT 'scheduled',
+    ephemeral_expiration INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX scheduled_messages_chat ON scheduled_messages (chat_id, send_at);
 CREATE INDEX scheduled_messages_reveal ON scheduled_messages (reveal_key_id);
@@ -338,17 +339,18 @@ CREATE TABLE contact_disappearing_defaults (
 );
 
 CREATE TABLE incoming_scheduled_envelopes (
-    reveal_key_id TEXT NOT NULL,
-    chat_id       TEXT NOT NULL,
-    message_id    TEXT NOT NULL,
-    sender_id     TEXT NOT NULL,
-    sender_name   TEXT NOT NULL,
-    wire_sender   TEXT,
-    outgoing      INTEGER NOT NULL DEFAULT 0,
-    timestamp     INTEGER NOT NULL,
-    scheduled_at  INTEGER NOT NULL DEFAULT 0,
-    raw_proto     BLOB NOT NULL,
-    created_at    INTEGER NOT NULL,
+    reveal_key_id        TEXT NOT NULL,
+    chat_id              TEXT NOT NULL,
+    message_id           TEXT NOT NULL,
+    sender_id            TEXT NOT NULL,
+    sender_name          TEXT NOT NULL,
+    wire_sender          TEXT,
+    outgoing             INTEGER NOT NULL DEFAULT 0,
+    timestamp            INTEGER NOT NULL,
+    scheduled_at         INTEGER NOT NULL DEFAULT 0,
+    raw_proto            BLOB NOT NULL,
+    created_at           INTEGER NOT NULL,
+    ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, reveal_key_id)
 );
 CREATE INDEX incoming_scheduled_envelopes_chat

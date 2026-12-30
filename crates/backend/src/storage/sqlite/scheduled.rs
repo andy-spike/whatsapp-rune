@@ -30,8 +30,8 @@ pub(super) fn save_scheduled_message(
         .conn()
         .prepare_cached(
             "INSERT OR REPLACE INTO scheduled_messages
-                 (id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?
         .execute(params![
             &item.id.0,
@@ -42,6 +42,7 @@ pub(super) fn save_scheduled_message(
             &item.reveal_key,
             item.created_at,
             state_text(item.state),
+            item.ephemeral_expiration,
         ])?;
     Ok(())
 }
@@ -98,6 +99,7 @@ fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledMessageIt
         reveal_key: row.get(5)?,
         created_at: row.get(6)?,
         state: state_from_text(&state),
+        ephemeral_expiration: row.get(8)?,
     })
 }
 
@@ -108,7 +110,7 @@ pub(super) fn get_scheduled_message(
     let conn = store.read_conn();
     let item = conn
         .prepare_cached(
-            "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state
+            "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
              FROM scheduled_messages WHERE id = ?1",
         )?
         .query_row([&id.0], item_from_row)
@@ -123,7 +125,7 @@ pub(super) fn get_scheduled_by_reveal(
     let conn = store.read_conn();
     let item = conn
         .prepare_cached(
-            "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state
+            "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
              FROM scheduled_messages WHERE reveal_key_id = ?1
              ORDER BY created_at DESC, id DESC LIMIT 1",
         )?
@@ -140,7 +142,7 @@ pub(super) fn list_scheduled_messages(
     let items = match chat {
         Some(chat) => conn
             .prepare_cached(
-                "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state
+                "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
                  FROM scheduled_messages WHERE chat_id = ?1
                  ORDER BY send_at ASC, id ASC",
             )?
@@ -148,7 +150,7 @@ pub(super) fn list_scheduled_messages(
             .collect::<rusqlite::Result<Vec<_>>>()?,
         None => conn
             .prepare_cached(
-                "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state
+                "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state, ephemeral_expiration
                  FROM scheduled_messages ORDER BY send_at ASC, id ASC",
             )?
             .query_map([], item_from_row)?
@@ -172,6 +174,7 @@ mod tests {
             reveal_key: vec![7; 32],
             created_at: 100,
             state: ScheduledState::Scheduled,
+            ephemeral_expiration: 0,
         }
     }
 

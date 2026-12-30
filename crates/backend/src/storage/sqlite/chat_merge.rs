@@ -89,6 +89,8 @@ pub(super) fn merge_chat_atomic(
                 );
                 if let Some(newest) = query_messages(tx, &latest_sql, [&into.0])?.pop() {
                     apply_last_message(&mut target, &newest);
+                } else {
+                    super::chat_merge_aux::clear_last_message(&mut target);
                 }
             }
             write_chat(tx, &target)?;
@@ -145,6 +147,8 @@ pub(super) fn merge_chat_atomic(
         );
         if let Some(newest) = query_messages(tx, &latest_sql, [&into.0])?.pop() {
             apply_last_message(&mut merged, &newest);
+        } else {
+            super::chat_merge_aux::clear_last_message(&mut merged);
         }
         let merged_marked_unread = from_marked_unread || into_marked_unread;
         if merged_marked_unread {
@@ -180,7 +184,9 @@ fn migrate_messages_and_metadata(
         .unwrap_or((0, 0));
     let into_tombstones: std::collections::HashSet<String> = {
         let mut stmt = tx.prepare_cached(
-            "SELECT message_id FROM deleted_message_tombstones WHERE chat_id = ?1",
+            "SELECT message_id FROM deleted_message_tombstones WHERE chat_id = ?1
+             UNION
+             SELECT message_id FROM expired_message_tombstones WHERE chat_id = ?1",
         )?;
         let rows = stmt.query_map([&into.0], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
@@ -199,7 +205,13 @@ fn migrate_messages_and_metadata(
             && cleared_before > 0
             && message.timestamp > 0
             && message.timestamp <= cleared_before;
-        if into_tombstones.contains(&message.id.0) || deleted_by_cutoff || cleared_by_cutoff {
+        let base = if message.ephemeral_start > 0 { message.ephemeral_start } else { message.timestamp };
+        let already_expired = !message.kept
+            && !matches!(message.kind, MessageKind::System(_) | MessageKind::Call { .. })
+            && message.ephemeral_expiration > 0
+            && base > 0
+            && base.saturating_add(i64::from(message.ephemeral_expiration)) <= now;
+        if into_tombstones.contains(&message.id.0) || deleted_by_cutoff || cleared_by_cutoff || already_expired {
             continue;
         }
         let extra: Option<ExtraColumns> = tx

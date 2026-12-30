@@ -54,6 +54,7 @@ fn env(chat_id: &str, rk: &str, msg_id: &str, sender: &str, raw: u8, created_at:
         scheduled_at: 200,
         raw_proto: vec![raw],
         created_at,
+        ephemeral_expiration: 0,
     }
 }
 

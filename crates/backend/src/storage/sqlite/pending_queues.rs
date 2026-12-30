@@ -82,15 +82,17 @@ pub(super) fn save_incoming_scheduled_envelope(
         .prepare_cached(
             "INSERT INTO incoming_scheduled_envelopes (
                  reveal_key_id, chat_id, message_id, sender_id, sender_name,
-                 wire_sender, outgoing, timestamp, scheduled_at, raw_proto, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 wire_sender, outgoing, timestamp, scheduled_at, raw_proto, created_at,
+                 ephemeral_expiration
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT (chat_id, reveal_key_id) DO UPDATE SET
                  sender_name = excluded.sender_name,
                  wire_sender = excluded.wire_sender,
                  timestamp = excluded.timestamp,
                  scheduled_at = excluded.scheduled_at,
                  raw_proto = excluded.raw_proto,
-                 created_at = excluded.created_at
+                 created_at = excluded.created_at,
+                 ephemeral_expiration = excluded.ephemeral_expiration
              WHERE incoming_scheduled_envelopes.sender_id = excluded.sender_id
                AND incoming_scheduled_envelopes.message_id = excluded.message_id
                AND incoming_scheduled_envelopes.outgoing = excluded.outgoing",
@@ -107,6 +109,7 @@ pub(super) fn save_incoming_scheduled_envelope(
             env.scheduled_at,
             &env.raw_proto,
             env.created_at,
+            env.ephemeral_expiration,
         ])?;
     Ok(())
 }
@@ -124,6 +127,7 @@ fn incoming_envelope_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Incom
         scheduled_at: row.get(8)?,
         raw_proto: row.get(9)?,
         created_at: row.get(10)?,
+        ephemeral_expiration: row.get(11)?,
     })
 }
 
@@ -134,14 +138,14 @@ fn read_incoming_scheduled_envelopes_by_key(
 ) -> Result<Vec<IncomingScheduledEnvelope>> {
     let sql = if limit.is_some() {
         "SELECT reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
-                outgoing, timestamp, scheduled_at, raw_proto, created_at
+                outgoing, timestamp, scheduled_at, raw_proto, created_at, ephemeral_expiration
          FROM incoming_scheduled_envelopes
          WHERE reveal_key_id = ?1
          ORDER BY created_at ASC, chat_id ASC
          LIMIT ?2"
     } else {
         "SELECT reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
-                outgoing, timestamp, scheduled_at, raw_proto, created_at
+                outgoing, timestamp, scheduled_at, raw_proto, created_at, ephemeral_expiration
          FROM incoming_scheduled_envelopes
          WHERE reveal_key_id = ?1
          ORDER BY created_at ASC, chat_id ASC"
@@ -172,7 +176,7 @@ pub(super) fn get_incoming_scheduled_envelope_for_chat(
         .read_conn()
         .prepare_cached(
             "SELECT reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
-                    outgoing, timestamp, scheduled_at, raw_proto, created_at
+                    outgoing, timestamp, scheduled_at, raw_proto, created_at, ephemeral_expiration
              FROM incoming_scheduled_envelopes
              WHERE chat_id = ?1 AND reveal_key_id = ?2",
         )?
@@ -530,6 +534,7 @@ mod tests {
             scheduled_at: 200,
             raw_proto: vec![1, 2, 3],
             created_at: 101,
+            ephemeral_expiration: 0,
         };
         store.save_incoming_scheduled_envelope(&env).unwrap();
         assert_eq!(
@@ -591,7 +596,7 @@ mod tests {
         let env = IncomingScheduledEnvelope {
             reveal_key_id: "ek1".into(), chat_id: c1.clone(), message_id: MessageId::new("m1"),
             sender_id: UserId::new("u1"), sender_name: "Ana".into(), wire_sender: None,
-            outgoing: false, timestamp: 10, scheduled_at: 20, raw_proto: vec![4], created_at: 11,
+            outgoing: false, timestamp: 10, scheduled_at: 20, raw_proto: vec![4], created_at: 11, ephemeral_expiration: 0,
         };
         store.save_incoming_scheduled_envelope(&env).unwrap();
         assert_eq!(store.get_incoming_scheduled_envelope("ek1").unwrap(), Some(env.clone()));
@@ -638,6 +643,7 @@ mod tests {
             scheduled_at: 200,
             raw_proto: vec![1, 1],
             created_at: 101,
+            ephemeral_expiration: 0,
         };
         store.save_incoming_scheduled_envelope(&ana).unwrap();
 

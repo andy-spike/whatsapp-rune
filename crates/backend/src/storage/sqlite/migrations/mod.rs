@@ -12,6 +12,7 @@ pub(super) mod steps_v48;
 pub(super) mod steps_v49;
 pub(super) mod steps_v50;
 pub(super) mod steps_v51;
+pub(super) mod steps_v52;
 
 #[cfg(test)]
 mod tests_early;
@@ -104,6 +105,7 @@ pub(super) enum MigrationStep {
     ScrubQuotedRawProto,
     BindScheduledKeysToChatAndScrubRawQuotes,
     ExpiredTombstonesAndCommentExpiry,
+    ScheduledEphemeralExpiration,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -157,6 +159,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::ScrubQuotedRawProto,
     MigrationStep::BindScheduledKeysToChatAndScrubRawQuotes,
     MigrationStep::ExpiredTombstonesAndCommentExpiry,
+    MigrationStep::ScheduledEphemeralExpiration,
 ];
 
 impl MigrationStep {
@@ -212,6 +215,7 @@ impl MigrationStep {
             Self::ScrubQuotedRawProto => 49,
             Self::BindScheduledKeysToChatAndScrubRawQuotes => 50,
             Self::ExpiredTombstonesAndCommentExpiry => 51,
+            Self::ScheduledEphemeralExpiration => 52,
         }
     }
 
@@ -269,6 +273,7 @@ impl MigrationStep {
             Self::ScrubQuotedRawProto => steps_v49::migrate_v48_to_v49(tx),
             Self::BindScheduledKeysToChatAndScrubRawQuotes => steps_v50::migrate_v49_to_v50(tx),
             Self::ExpiredTombstonesAndCommentExpiry => steps_v51::migrate_v50_to_v51(tx),
+            Self::ScheduledEphemeralExpiration => steps_v52::migrate_v51_to_v52(tx),
         }
     }
 }

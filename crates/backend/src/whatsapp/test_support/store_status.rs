@@ -355,7 +355,18 @@ impl MemStore {
         Ok(())
     }
     pub(crate) fn delete_chat_impl(&self, chat: &ChatId) -> Result<bool> {
+        self.delete_chat_collecting_quotes_impl(chat)
+            .map(|(deleted, _)| deleted)
+    }
+
+    pub(crate) fn delete_chat_collecting_quotes_impl(
+        &self,
+        chat: &ChatId,
+    ) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         let mut data = self.data();
+        data.deleted_tombstones.retain(|(c, _), _| c != chat);
+        data.expired_tombstones.retain(|(c, _), _| c != chat);
+        data.drafts.remove(chat);
         data.messages.retain(|k, _| &k.0 != chat);
         data.raw.retain(|k, _| &k.0 != chat);
         data.media_sha256.retain(|k, _| &k.0 != chat);
@@ -375,7 +386,25 @@ impl MemStore {
         data.community_comments.retain(|(c, _, _), _| c != chat);
         data.marked_unread.remove(chat);
         data.message_labels.retain(|(c, _, _)| c != chat);
-        Ok(data.chats.remove(chat).is_some())
+        let redacted = super::store_data::redact_cross_chat_replies_for_chat_in_mem(
+            &mut data,
+            chat,
+            "This message was deleted",
+        );
+        for pair in &redacted {
+            if let Some(raw) = data.raw.get(pair).cloned() {
+                match crate::storage::sqlite::scrub_quoted_message_from_raw_proto(&raw) {
+                    crate::storage::sqlite::RawQuoteScrub::Unchanged => {}
+                    crate::storage::sqlite::RawQuoteScrub::Scrubbed(bytes) => {
+                        data.raw.insert(pair.clone(), bytes);
+                    }
+                    crate::storage::sqlite::RawQuoteScrub::Undecodable => {
+                        data.raw.remove(pair);
+                    }
+                }
+            }
+        }
+        Ok((data.chats.remove(chat).is_some(), redacted))
     }
     pub(crate) fn fail_all_pending_outgoing_impl(&self) -> Result<usize> {
         let mut data = self.data();

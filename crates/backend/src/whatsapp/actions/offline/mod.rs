@@ -423,6 +423,15 @@ where
                 } else {
                     chat_ephemeral
                 };
+                if message.ephemeral_expiration != ephemeral
+                    && core.checked(core.store.set_message_ephemeral_expiration(
+                        &chat,
+                        message_id,
+                        ephemeral,
+                    )) == Some(true)
+                {
+                    core.emit_message(&chat, message_id);
+                }
                 Some((proto, ephemeral))
             }
             _ => None,

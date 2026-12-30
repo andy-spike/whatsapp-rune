@@ -186,7 +186,13 @@ fn parse_avatar_host_port(url: &str) -> Result<(String, u16), String> {
     {
         return Err("avatar url ip is not public".to_owned());
     }
+    if !outgoing::is_allowed_avatar_cdn_host(host) {
+        return Err("avatar url host is not an allowed cdn host".to_owned());
+    }
     let port = uri.port_u16().unwrap_or(443);
+    if port != 443 {
+        return Err("avatar url must use port 443".to_owned());
+    }
     Ok((host.to_owned(), port))
 }
 
@@ -195,11 +201,8 @@ pub(crate) fn validate_avatar_url(url: &str) -> Result<(), String> {
     parse_avatar_host_port(url).map(|_| ())
 }
 
-async fn validate_avatar_host_dns(url: &str) -> Result<(), String> {
+async fn validate_avatar_host_dns(url: &str) -> Result<Vec<std::net::SocketAddr>, String> {
     let (host, port) = parse_avatar_host_port(url)?;
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return Ok(());
-    }
     use std::net::ToSocketAddrs;
     let addrs = tokio::time::timeout(
         outgoing::PREVIEW_DNS_TIMEOUT,
@@ -216,45 +219,55 @@ async fn validate_avatar_host_dns(url: &str) -> Result<(), String> {
     if addrs.is_empty() || !addrs.iter().all(|addr| outgoing::is_public_ip(addr.ip())) {
         return Err("avatar url resolved to a non-public ip".to_owned());
     }
-    Ok(())
+    Ok(addrs)
 }
 
 async fn download_avatar_bytes(client: Arc<Client>, url: String) -> Option<Vec<u8>> {
-    if let Err(error) = validate_avatar_host_dns(&url).await {
-        tracing::debug!(error = %error, "ignoring disallowed profile picture url");
-        return None;
-    }
+    let addrs = match validate_avatar_host_dns(&url).await {
+        Ok(addrs) => addrs,
+        Err(error) => {
+            tracing::debug!(error = %error, "ignoring disallowed profile picture url");
+            return None;
+        }
+    };
     let fetch = async move {
         let http = client.http_client().clone();
-        if http.supports_streaming() {
-            let permit = match http.streaming_admission() {
-                Some(fut) => Some(fut.await.map_err(|error| error.to_string())?),
-                None => None,
-            };
-            tokio::task::spawn_blocking(move || -> Result<(u16, Vec<u8>), String> {
-                let _permit = permit;
-                let response = http
-                    .execute_streaming(HttpRequest::get(url))
-                    .map_err(|error| error.to_string())?;
-                let status = response.status_code;
-                if !(200..300).contains(&status) {
-                    return Ok((status, Vec::new()));
-                }
-                let mut body = Vec::new();
-                let mut reader = std::io::Read::take(response.body, (MAX_AVATAR_BYTES as u64) + 1);
-                std::io::Read::read_to_end(&mut reader, &mut body)
-                    .map_err(|error| error.to_string())?;
-                Ok((status, body))
-            })
-            .await
-            .map_err(|error| error.to_string())?
-        } else {
-            let response = http
-                .execute(HttpRequest::get(url))
-                .await
+        let permit = match http.streaming_admission() {
+            Some(fut) => Some(fut.await.map_err(|error| error.to_string())?),
+            None => None,
+        };
+        tokio::task::spawn_blocking(move || -> Result<(u16, Vec<u8>), String> {
+            let _permit = permit;
+            let config = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .https_only(true)
+                .max_redirects(0)
+                .proxy(None)
+                .timeout_connect(Some(AVATAR_FETCH_TIMEOUT))
+                .timeout_global(Some(AVATAR_FETCH_TIMEOUT))
+                .tls_config(whatsapp_rust::http::UreqHttpClient::tls_config_builder().build())
+                .build();
+            let agent = ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::default(),
+                outgoing::PinnedResolver(addrs),
+            );
+            let response = agent.get(&url).call().map_err(|error| error.to_string())?;
+            let status = response.status().as_u16();
+            if !(200..300).contains(&status) {
+                return Ok((status, Vec::new()));
+            }
+            let mut body = Vec::new();
+            let mut reader = std::io::Read::take(
+                response.into_body().into_reader(),
+                (MAX_AVATAR_BYTES as u64) + 1,
+            );
+            std::io::Read::read_to_end(&mut reader, &mut body)
                 .map_err(|error| error.to_string())?;
-            Ok((response.status_code, response.body))
-        }
+            Ok((status, body))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     };
     let (status, body) = match tokio::time::timeout(AVATAR_FETCH_TIMEOUT, fetch).await {
         Ok(Ok(pair)) => pair,

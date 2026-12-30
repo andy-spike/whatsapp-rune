@@ -90,6 +90,7 @@ fn remote_revoke_and_server_ack_scrub_deleted_messages_and_pop_pending_actions()
             chat: chat.clone(),
             id: MessageId::new("E1"),
             new_body: "new".into(),
+            new_mentions: Vec::new(),
             new_raw: Vec::new(),
             edited_at: 100,
         },

@@ -28,6 +28,7 @@ fn pending_edit(chat: &ChatId, id: &str) -> PendingAction {
         chat: chat.clone(),
         id: MessageId::new(id),
         new_body: "new".into(),
+        new_mentions: Vec::new(),
         new_raw: Vec::new(),
         edited_at: 1_750_000_100,
     }

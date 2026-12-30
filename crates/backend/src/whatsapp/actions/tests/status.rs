@@ -402,6 +402,7 @@ pub async fn archived_own_statuses_keep_viewers_and_likes_and_respect_the_settin
     let mut settings = core.settings();
     settings.status_archive_enabled = false;
     core.set_settings(settings);
+    core.observe_authoritative_server_timestamp(now);
     load_statuses(&core);
     let mut events = Vec::new();
     app.drain_events(&mut events);

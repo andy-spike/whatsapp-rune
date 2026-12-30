@@ -583,7 +583,7 @@ fn m2_disconnect_rolls_back_pin_and_keep_and_unkeep_gates_wake_expiry_on_ack() {
     store.upsert_chat(&summary).unwrap();
 
     let mut msg = sample_msg(&chat, "M-KEEP", ANA, current - 120, false);
-    msg.kept = false;
+    msg.kept = true;
     store.upsert_message(&msg).unwrap();
 
     core.pin_chat_message(&chat, &MessageId::new("P-NEW"), 86_400, current);

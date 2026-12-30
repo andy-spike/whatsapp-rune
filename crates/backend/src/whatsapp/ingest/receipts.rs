@@ -214,8 +214,9 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
         } => {
             let chat = core.resolve_merged(&chat);
             tracing::warn!(code = %code, previous_kept, target_kept, "keep change rejected by server");
-            if core.checked(core.store.set_message_kept(&chat, &target, previous_kept))
-                == Some(true)
+            if target_kept
+                && core.checked(core.store.set_message_kept(&chat, &target, previous_kept))
+                    == Some(true)
             {
                 core.emit_message(&chat, &target);
                 core.wake_expiry();

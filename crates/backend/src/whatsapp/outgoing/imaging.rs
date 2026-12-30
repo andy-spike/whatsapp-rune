@@ -194,6 +194,14 @@ fn allocate_private_strip_path(cache_dir: &Path, ext: &str) -> Result<TempStripp
     Err("could not allocate temporary video path".to_owned())
 }
 
+pub(crate) async fn strip_video_to_path(src: &Path, dst: &Path) -> Result<(), String> {
+    let src = src.to_path_buf();
+    let dst = dst.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::media::strip_video_metadata(&src, &dst))
+        .await
+        .map_err(|error| format!("video metadata strip task failed: {error}"))?
+}
+
 pub(crate) async fn strip_video_to_private_temp(
     cache_dir: &Path,
     src: &Path,
@@ -209,6 +217,45 @@ pub(crate) async fn strip_video_to_private_temp(
     })
     .await
     .map_err(|error| format!("video strip task failed: {error}"))?
+}
+
+pub(crate) struct PreparedGifVideo {
+    pub dimensions: Option<(u32, u32)>,
+    pub duration_secs: Option<u32>,
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+pub(crate) async fn transcode_gif_and_inspect(
+    cache_dir: &Path,
+    src: &Path,
+    dst: &Path,
+    want_thumbnail: bool,
+) -> Result<PreparedGifVideo, String> {
+    let cache_dir = cache_dir.to_path_buf();
+    let src = src.to_path_buf();
+    let dst = dst.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        crate::media::transcode_gif_to_mp4(&src, &dst)?;
+        let probe = crate::media::probe_video(&dst);
+        let dimensions = probe
+            .as_ref()
+            .filter(|info| info.width > 0 && info.height > 0)
+            .map(|info| (info.width, info.height));
+        let duration_secs = probe
+            .as_ref()
+            .filter(|info| info.duration_secs.is_finite() && info.duration_secs > 0.0)
+            .map(|info| info.duration_secs.round().max(1.0) as u32);
+        let thumbnail = want_thumbnail.then(|| {
+            crate::whatsapp::actions::extract_video_thumbnail_bytes(&cache_dir, &dst)
+        }).flatten();
+        Ok(PreparedGifVideo {
+            dimensions,
+            duration_secs,
+            thumbnail,
+        })
+    })
+    .await
+    .map_err(|error| format!("gif transcode task failed: {error}"))?
 }
 
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {

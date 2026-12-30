@@ -196,14 +196,14 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     let Attachment {
         chat,
         path,
-        kind,
+        mut kind,
         caption,
         reply_to,
         reply_chat,
         voice,
         view_once,
         hd,
-        gif_playback,
+        mut gif_playback,
         video_note,
     } = attachment;
     let (mut size, mut mime) = match validate_attachment(&path, kind).await {
@@ -217,6 +217,11 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
         core.error(Some(chat), "Video notes need a video file");
         return None;
     }
+    let is_gif_file = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    let transcode_gif = kind == OutgoingMediaKind::Image && (gif_playback || is_gif_file);
     let file_name = path
         .file_name()
         .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -227,7 +232,12 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
         reply_to.as_ref(),
         reply_chat.as_ref(),
     );
-    let prepared = if kind == OutgoingMediaKind::Image {
+    let mut extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_owned();
+    let prepared = if kind == OutgoingMediaKind::Image && !transcode_gif {
         let source = path.clone();
         match tokio::task::spawn_blocking(move || process_outgoing_image(&source, hd))
             .await
@@ -243,12 +253,12 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     } else {
         None
     };
-    let mut extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_owned();
-    if prepared
+    if transcode_gif {
+        kind = OutgoingMediaKind::Video;
+        gif_playback = true;
+        mime = "video/mp4";
+        extension = "mp4".to_owned();
+    } else if prepared
         .as_ref()
         .is_some_and(|image| image.encoded.is_some())
     {
@@ -262,32 +272,40 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     })
     .await
     .is_ok_and(|res| res.is_ok());
-    let copied = if kind == OutgoingMediaKind::Video {
+    let view_once_voice = kind == OutgoingMediaKind::Audio && voice.is_some();
+    let is_view_once = view_once
+        && (matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
+            || view_once_voice);
+    let mut gif_video = None;
+    let copied = if transcode_gif {
         if !dir_ready {
             core.error(Some(chat), "Couldn't prepare the video for sending.");
             return None;
         }
-        let src_owned = path.clone();
-        let dst_owned = cached.clone();
-        match tokio::task::spawn_blocking(move || {
-            crate::media::strip_video_metadata(&src_owned, &dst_owned)
-        })
-        .await
-        {
-            Ok(Ok(())) => true,
-            Ok(Err(error)) => {
-                let _ = tokio::fs::remove_file(&cached).await;
-                tracing::warn!(error = %error, "could not strip outgoing video metadata");
-                core.error(Some(chat), "Couldn't prepare the video for sending.");
-                return None;
+        match transcode_gif_and_inspect(&core.cache_dir, &path, &cached, !is_view_once).await {
+            Ok(info) => {
+                gif_video = Some(info);
+                true
             }
             Err(error) => {
                 let _ = tokio::fs::remove_file(&cached).await;
-                tracing::warn!(error = %error, "video metadata strip task failed");
-                core.error(Some(chat), "Couldn't prepare the video for sending.");
+                tracing::warn!(error = %error, "could not transcode outgoing gif");
+                core.error(Some(chat), crate::media::video_prep_user_error(&error));
                 return None;
             }
         }
+    } else if kind == OutgoingMediaKind::Video {
+        if !dir_ready {
+            core.error(Some(chat), "Couldn't prepare the video for sending.");
+            return None;
+        }
+        if let Err(error) = strip_video_to_path(&path, &cached).await {
+            let _ = tokio::fs::remove_file(&cached).await;
+            tracing::warn!(error = %error, "could not strip outgoing video metadata");
+            core.error(Some(chat), crate::media::video_prep_user_error(&error));
+            return None;
+        }
+        true
     } else {
         dir_ready
             && match prepared.as_ref().and_then(|image| image.encoded.as_ref()) {
@@ -306,7 +324,10 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     {
         size = metadata.len();
     }
-    let mut dimensions = prepared.as_ref().map(|image| (image.width, image.height));
+    let mut dimensions = gif_video
+        .as_ref()
+        .and_then(|info| info.dimensions)
+        .or_else(|| prepared.as_ref().map(|image| (image.width, image.height)));
     if dimensions.is_none() && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Sticker)
     {
         dimensions = image_dimensions(&path);
@@ -314,14 +335,13 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     if dimensions.is_none() && matches!(kind, OutgoingMediaKind::Image) {
         dimensions = read_head(&path).await.and_then(|bytes| image_size(&bytes));
     }
-    let view_once_voice = kind == OutgoingMediaKind::Audio && voice.is_some();
-    let is_view_once = view_once
-        && (matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
-            || view_once_voice);
     let mut thumbnail_path = None;
     if copied
         && !is_view_once
-        && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice())
+        && let Some(thumbnail) = gif_video
+            .as_ref()
+            .and_then(|info| info.thumbnail.as_deref())
+            .or_else(|| prepared.as_ref().map(|image| image.thumbnail.as_slice()))
     {
         let thumb_path = cached.with_extension("thumb.jpg");
         if write_private_file(&thumb_path, thumbnail).await.is_ok() {
@@ -342,7 +362,11 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
-    item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback, video_note);
+    item.kind =
+        build_attachment_kind(kind, media, file_name, caption, voice, gif_playback, video_note);
+    if let (Some(info), MessageKind::Video { duration_secs, .. }) = (gif_video, &mut item.kind) {
+        *duration_secs = info.duration_secs;
+    }
     item.view_once = is_view_once;
     let Some(saved_chat) = record(core, &item, None) else {
         if copied {

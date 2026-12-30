@@ -53,6 +53,19 @@ where
     let ephemeral_expiration = core
         .get_chat(&chat)
         .map_or(0, |summary| summary.ephemeral_expiration);
+    let ephemeral_changed = {
+        let _guard = lock(&core.writes);
+        core.get_message(&chat, &id)
+            .is_some_and(|msg| msg.ephemeral_expiration != ephemeral_expiration)
+            && core.checked(core.store.set_message_ephemeral_expiration(
+                &chat,
+                &id,
+                ephemeral_expiration,
+            )) == Some(true)
+    };
+    if ephemeral_changed {
+        core.emit_message(&chat, &id);
+    }
     let result = sender(chat.clone(), id.clone(), message, ephemeral_expiration).await;
     if core.is_fenced(epoch) {
         lock(&core.sending).remove(id.as_str());

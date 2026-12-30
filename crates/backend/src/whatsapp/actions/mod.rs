@@ -31,7 +31,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::download::{DownloadLimits, DownloadParams, DownloadWriter, Downloadable};
-use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::message::{EditAttribute, MessageInfo, MessageSource};
 use whatsapp_rust::wacore::poll::compute_option_hash;

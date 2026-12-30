@@ -317,7 +317,10 @@ impl Worker {
                 chat,
                 message_id,
                 text,
-            } => self.enqueue(actions::edit(core, client, chat, message_id, text)),
+                mentions,
+            } => self.enqueue(actions::edit_with_mentions(
+                core, client, chat, message_id, text, mentions,
+            )),
             UiCommand::DeleteMessage {
                 chat,
                 message_id,

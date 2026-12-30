@@ -236,3 +236,383 @@ pub(crate) async fn upload_file_media(
     )
     .await
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NewsletterUploadKind {
+    Image,
+    Video,
+}
+
+impl NewsletterUploadKind {
+    pub(crate) fn upload_path(self) -> &'static str {
+        match self {
+            Self::Image => "/newsletter/newsletter-image",
+            Self::Video => "/newsletter/newsletter-video",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NewsletterMediaUpload {
+    pub url: String,
+    pub direct_path: String,
+    pub file_sha256: [u8; 32],
+    pub file_length: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct RawNewsletterUploadResponse {
+    url: String,
+    direct_path: String,
+}
+
+pub(crate) fn base64_url_safe_no_pad(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    let (chunks, remainder) = bytes.as_chunks::<3>();
+    for chunk in chunks {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match remainder {
+        [a] => {
+            let n = u32::from(*a) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        }
+        [a, b] => {
+            let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        }
+        _ => {}
+    }
+    out
+}
+
+pub(crate) fn build_newsletter_upload_request(
+    hostname: &str,
+    kind: NewsletterUploadKind,
+    auth: &str,
+    token: &str,
+) -> Result<whatsapp_rust::http::HttpRequest, String> {
+    if hostname.is_empty()
+        || hostname
+            .chars()
+            .any(|ch| ch.is_ascii_control() || ch.is_whitespace() || ch == '/' || ch == '@')
+    {
+        return Err("Invalid media host".to_owned());
+    }
+    let url = format!(
+        "https://{hostname}{}/{token}?auth={auth}&token={token}",
+        kind.upload_path()
+    );
+    Ok(whatsapp_rust::http::HttpRequest::post(url)
+        .with_header("Content-Type", "application/octet-stream")
+        .with_header("Origin", "https://web.whatsapp.com"))
+}
+
+pub(crate) fn parse_newsletter_upload_response(
+    status: u16,
+    body: &[u8],
+    file_sha256: [u8; 32],
+    file_length: u64,
+) -> Result<NewsletterMediaUpload, String> {
+    if !(200..300).contains(&status) {
+        return Err(format!("Upload failed with HTTP {status}"));
+    }
+    let raw: RawNewsletterUploadResponse = serde_json::from_slice(body)
+        .map_err(|error| format!("Invalid upload response: {error}"))?;
+    if raw.url.is_empty() || raw.direct_path.is_empty() {
+        return Err("Upload response missing media path".to_owned());
+    }
+    Ok(NewsletterMediaUpload {
+        url: raw.url,
+        direct_path: raw.direct_path,
+        file_sha256,
+        file_length,
+    })
+}
+
+pub(crate) fn newsletter_image_message(
+    upload: NewsletterMediaUpload,
+    mimetype: String,
+    jpeg_thumbnail: Vec<u8>,
+    caption: Option<String>,
+) -> wa::Message {
+    let mut image = wa::message::ImageMessage::default();
+    image.url = Some(upload.url);
+    image.direct_path = Some(upload.direct_path);
+    image.file_sha256 = Some(upload.file_sha256.to_vec());
+    image.file_length = Some(upload.file_length);
+    image.mimetype = Some(mimetype);
+    image.jpeg_thumbnail = Some(jpeg_thumbnail);
+    image.caption = caption;
+    let mut message = wa::Message::default();
+    message.image_message = MessageField::some(image);
+    message
+}
+
+pub(crate) fn newsletter_video_message(
+    upload: NewsletterMediaUpload,
+    mimetype: String,
+    jpeg_thumbnail: Vec<u8>,
+    caption: Option<String>,
+) -> wa::Message {
+    let mut video = wa::message::VideoMessage::default();
+    video.url = Some(upload.url);
+    video.direct_path = Some(upload.direct_path);
+    video.file_sha256 = Some(upload.file_sha256.to_vec());
+    video.file_length = Some(upload.file_length);
+    video.mimetype = Some(mimetype);
+    video.jpeg_thumbnail = Some(jpeg_thumbnail);
+    video.caption = caption;
+    let mut message = wa::Message::default();
+    message.video_message = MessageField::some(video);
+    message
+}
+
+fn hash_file_streaming(path: &Path) -> Result<([u8; 32], u64), String> {
+    use sha2::Digest;
+    let file = std::fs::File::open(path).map_err(|error| {
+        tracing::warn!(error = %error, "could not open newsletter media file");
+        "Could not read the file".to_owned()
+    })?;
+    let mut reader = std::io::BufReader::with_capacity(
+        ENCRYPT_WRITER_BUF_BYTES,
+        file.take(MAX_UPLOAD_BYTES.saturating_add(1)),
+    );
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = reader.read(&mut buf).map_err(|error| {
+            tracing::warn!(error = %error, "could not read newsletter media file");
+            "Could not read the file".to_owned()
+        })?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > MAX_UPLOAD_BYTES {
+            return Err("Files larger than 2 GB cannot be sent".to_owned());
+        }
+        hasher.update(&buf[..read]);
+    }
+    if total == 0 {
+        return Err("Could not read the file".to_owned());
+    }
+    Ok((hasher.finalize().into(), total))
+}
+
+async fn upload_newsletter_bytes_with_hash(
+    core: &Core,
+    client: &Client,
+    bytes: Vec<u8>,
+    file_sha256: [u8; 32],
+    kind: NewsletterUploadKind,
+) -> Result<NewsletterMediaUpload, String> {
+    let file_length = bytes.len() as u64;
+    if file_length == 0 {
+        return Err("Could not read the file".to_owned());
+    }
+    if file_length > MAX_UPLOAD_BYTES {
+        return Err("Files larger than 2 GB cannot be sent".to_owned());
+    }
+    let permits = upload_memory_permits_for(file_length);
+    let _budget = core
+        .upload_memory_permits()
+        .acquire_many(permits)
+        .await
+        .map_err(|_| "Upload canceled".to_owned())?;
+    let token = base64_url_safe_no_pad(&file_sha256);
+    let timeout = upload_timeout_for(file_length);
+    let http = client.http_client().clone();
+    let mut last_error: Option<String> = None;
+    for attempt in 0..=1 {
+        let media_conn = client
+            .refresh_media_conn(attempt > 0)
+            .await
+            .map_err(|error| error.to_string())?;
+        if media_conn.hosts.is_empty() {
+            return Err("No media hosts available".to_owned());
+        }
+        let mut retry_with_fresh_auth = false;
+        for host in &media_conn.hosts {
+            let req = match build_newsletter_upload_request(
+                &host.hostname,
+                kind,
+                &media_conn.auth,
+                &token,
+            ) {
+                Ok(req) => req.with_body(bytes.clone()),
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            };
+            let response = match tokio::time::timeout(timeout, http.execute(req)).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error, "newsletter media upload failed");
+                    last_error = Some(error.to_string());
+                    continue;
+                }
+                Err(_) => {
+                    tracing::warn!("newsletter media upload timed out");
+                    last_error = Some("Upload timed out".to_owned());
+                    continue;
+                }
+            };
+            let status = response.status_code;
+            if (200..300).contains(&status) {
+                return parse_newsletter_upload_response(
+                    status,
+                    &response.body,
+                    file_sha256,
+                    file_length,
+                );
+            }
+            if matches!(status, 429 | 507) {
+                return Err(format!("Upload failed with HTTP {status}"));
+            }
+            if matches!(status, 401 | 403) {
+                if attempt == 0 {
+                    retry_with_fresh_auth = true;
+                    break;
+                }
+                return Err(format!("Upload failed with HTTP {status}"));
+            }
+            last_error = Some(format!("Upload failed with HTTP {status}"));
+        }
+        if !retry_with_fresh_auth {
+            break;
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "Upload failed".to_owned()))
+}
+
+pub(crate) async fn upload_newsletter_bytes(
+    core: &Core,
+    client: &Client,
+    bytes: Vec<u8>,
+    kind: NewsletterUploadKind,
+) -> Result<NewsletterMediaUpload, String> {
+    use sha2::Digest;
+    let file_sha256: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    upload_newsletter_bytes_with_hash(core, client, bytes, file_sha256, kind).await
+}
+
+pub(crate) async fn upload_newsletter_file(
+    core: &Core,
+    client: &Client,
+    path: &Path,
+    kind: NewsletterUploadKind,
+    size_bytes: u64,
+) -> Result<NewsletterMediaUpload, String> {
+    if size_bytes > MAX_UPLOAD_BYTES {
+        return Err("Files larger than 2 GB cannot be sent".to_owned());
+    }
+    let source = path.to_path_buf();
+    let (file_sha256, file_length) =
+        tokio::task::spawn_blocking(move || hash_file_streaming(&source))
+            .await
+            .map_err(|error| {
+                tracing::warn!(error = %error, "newsletter media hash task failed");
+                "Could not read the file".to_owned()
+            })??;
+    let http = client.http_client().clone();
+    if !http.supports_upload_streaming() {
+        if file_length <= STREAM_UPLOAD_THRESHOLD_BYTES
+            && let Some(bytes) =
+                read_bounded_small_file(path, STREAM_UPLOAD_THRESHOLD_BYTES).await?
+        {
+            return upload_newsletter_bytes_with_hash(core, client, bytes, file_sha256, kind).await;
+        }
+        return Err("Streaming upload is not supported".to_owned());
+    }
+    let token = base64_url_safe_no_pad(&file_sha256);
+    let timeout = upload_timeout_for(file_length);
+    let mut last_error: Option<String> = None;
+    for attempt in 0..=1 {
+        let media_conn = client
+            .refresh_media_conn(attempt > 0)
+            .await
+            .map_err(|error| error.to_string())?;
+        if media_conn.hosts.is_empty() {
+            return Err("No media hosts available".to_owned());
+        }
+        let mut retry_with_fresh_auth = false;
+        for host in &media_conn.hosts {
+            let req = match build_newsletter_upload_request(
+                &host.hostname,
+                kind,
+                &media_conn.auth,
+                &token,
+            ) {
+                Ok(req) => req,
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            };
+            let http_clone = http.clone();
+            let path_clone = path.to_path_buf();
+            let task = tokio::task::spawn_blocking(move || {
+                let file = std::fs::File::open(&path_clone).map_err(|error| {
+                    tracing::warn!(error = %error, "could not open newsletter media file");
+                    "Could not read the file".to_owned()
+                })?;
+                http_clone
+                    .execute_upload(req, Box::new(file.take(file_length)), file_length)
+                    .map_err(|error| error.to_string())
+            });
+            let response = match tokio::time::timeout(timeout, task).await {
+                Ok(Ok(Ok(response))) => response,
+                Ok(Ok(Err(error))) => {
+                    tracing::warn!(error = %error, "streaming newsletter upload failed");
+                    last_error = Some(error);
+                    continue;
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error, "streaming newsletter upload task failed");
+                    last_error = Some(error.to_string());
+                    continue;
+                }
+                Err(_) => {
+                    tracing::warn!("streaming newsletter upload timed out");
+                    last_error = Some("Upload timed out".to_owned());
+                    continue;
+                }
+            };
+            let status = response.status_code;
+            if (200..300).contains(&status) {
+                return parse_newsletter_upload_response(
+                    status,
+                    &response.body,
+                    file_sha256,
+                    file_length,
+                );
+            }
+            if matches!(status, 429 | 507) {
+                return Err(format!("Upload failed with HTTP {status}"));
+            }
+            if matches!(status, 401 | 403) {
+                if attempt == 0 {
+                    retry_with_fresh_auth = true;
+                    break;
+                }
+                return Err(format!("Upload failed with HTTP {status}"));
+            }
+            last_error = Some(format!("Upload failed with HTTP {status}"));
+        }
+        if !retry_with_fresh_auth {
+            break;
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "Upload failed".to_owned()))
+}

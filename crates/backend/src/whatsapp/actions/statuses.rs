@@ -117,9 +117,10 @@ pub fn load_statuses(core: &Core) {
 
 fn load_archived_statuses(core: &Core, since: i64) -> Vec<ArchivedStatus> {
     if !core.settings().status_archive_enabled {
-        if core
-            .checked(core.store.delete_archived_own_statuses(since))
-            .is_some_and(|removed| removed > 0)
+        if core.has_server_clock()
+            && core
+                .checked(core.store.delete_archived_own_statuses(since))
+                .is_some_and(|removed| removed > 0)
         {
             super::retry_pending_file_deletes(core);
         }
@@ -606,7 +607,7 @@ pub async fn post_media_status(
             Ok(stripped) => stripped,
             Err(error) => {
                 tracing::warn!(error = %error, "could not strip status video metadata");
-                status_toast(&core, "Couldn't prepare the video for sending.", true);
+                status_toast(&core, crate::media::video_prep_user_error(&error), true);
                 return;
             }
         };

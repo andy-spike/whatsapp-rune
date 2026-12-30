@@ -449,9 +449,9 @@ async fn keep_message_rolls_back_when_offline() {
     actions::keep_message(rig.core.clone(), None, chat.clone(), id.clone(), false).await;
     assert!(rig.stored(ANA, "KP1").unwrap().kept);
     let events = rig.events();
-    assert!(events.iter().any(|event| matches!(
+    assert!(!events.iter().any(|event| matches!(
         event,
-        BackendEvent::MessageUpserted(msg) if msg.id == id && msg.kept
+        BackendEvent::MessageUpserted(msg) if msg.id == id
     )));
     assert!(events.iter().any(|event| matches!(
         event,

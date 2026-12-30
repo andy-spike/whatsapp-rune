@@ -3,22 +3,11 @@ use crate::whatsapp::core::ActionAckState;
 
 pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
     match action {
-        PendingAction::Edit {
-            chat,
-            id,
-            new_body,
-            new_raw,
-            edited_at,
-        } => {
+        PendingAction::Edit { chat, id, new_body, new_mentions, new_raw, edited_at } => {
             let (chat, updated) = {
                 let _guard = lock(&core.writes);
                 let chat = core.resolve_merged(&chat);
-                let updated = core.checked(core.store.update_body_at(
-                    &chat,
-                    &id,
-                    &new_body,
-                    edited_at,
-                )) == Some(true);
+                let updated = core.checked(core.store.update_body_and_mentions_at(&chat, &id, &new_body, &new_mentions, edited_at)) == Some(true);
                 if updated {
                     let _ = core.checked(core.store.set_raw_message(&chat, &id, &new_raw));
                 }
@@ -66,11 +55,24 @@ pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
             }
         }
         PendingAction::PinChange { .. } => {}
-        PendingAction::Keep { target_kept, .. } => {
-            if !target_kept {
-                core.wake_expiry();
+        PendingAction::Keep { chat, target, target_kept, .. } if !target_kept => {
+            let (chat, changed, visible) = {
+                let _guard = lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let changed = core.checked(core.store.set_message_kept(&chat, &target, false)) == Some(true);
+                let visible = core.get_message(&chat, &target).is_some();
+                (chat, changed, visible)
+            };
+            if changed {
+                if visible {
+                    core.emit_message(&chat, &target);
+                } else {
+                    core.emit(BackendEvent::MessageRemoved { chat, message_id: target });
+                }
             }
+            core.wake_expiry();
         }
+        PendingAction::Keep { .. } => {}
     }
 }
 
@@ -235,33 +237,68 @@ pub async fn retry_placeholder(
     }
 }
 
-pub(crate) fn edited_message_content(
+fn apply_context_mentions(context_info: &mut MessageField<wa::ContextInfo>, wires: &[String]) {
+    if let Some(context) = context_info.as_option_mut() {
+        context.mentioned_jid = wires.to_vec();
+    } else if !wires.is_empty() {
+        let mut context = wa::ContextInfo::default();
+        context.mentioned_jid = wires.to_vec();
+        *context_info = MessageField::some(context);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn edited_message_content(kind: &MessageKind, raw: Option<wa::Message>, text: &str) -> Option<wa::Message> {
+    edited_message_content_with_mentions(kind, raw, text, &[])
+}
+
+pub(crate) fn edited_message_content_with_mentions(
     kind: &MessageKind,
     raw: Option<wa::Message>,
     text: &str,
+    mentions: &[Mention],
 ) -> Option<wa::Message> {
+    let wires: Vec<String> = mentions.iter().filter_map(|m| m.wire.clone()).collect();
     match kind {
-        MessageKind::Text(_) => Some(wa::Message::text(text)),
-        MessageKind::Image { .. } | MessageKind::Video { .. } => {
-            raw.and_then(|raw| raw.media_with_caption(text))
+        MessageKind::Text(_) if wires.is_empty() => Some(wa::Message::text(text)),
+        MessageKind::Text(_) => {
+            let mut context = wa::ContextInfo::default();
+            context.mentioned_jid = wires;
+            Some(wa::Message::text_with_context(text, context))
         }
-        MessageKind::Document { .. } => raw.and_then(|raw| {
-            let mut document = raw.get_base_message().document_message.as_option()?.clone();
+        MessageKind::Image { .. } | MessageKind::Video { .. } => {
+            let mut message = raw.and_then(|raw| raw.media_with_caption(text))?;
+            if let Some(image) = message.image_message.as_option_mut() {
+                apply_context_mentions(&mut image.context_info, &wires);
+            } else if let Some(video) = message.video_message.as_option_mut() {
+                apply_context_mentions(&mut video.context_info, &wires);
+            }
+            Some(message)
+        }
+        MessageKind::Document { .. } => {
+            let mut document = raw?.get_base_message().document_message.as_option()?.clone();
             document.caption = Some(text.to_owned());
+            apply_context_mentions(&mut document.context_info, &wires);
             let mut message = wa::Message::default();
             message.document_message = MessageField::some(document);
             Some(message)
-        }),
+        }
         _ => None,
     }
 }
 
-pub(crate) fn apply_edit_result(
+#[cfg(test)]
+pub(crate) fn apply_edit_result(core: &Core, chat: &ChatId, id: &MessageId, stanza_id: String, text: &str, encoded_raw: &[u8]) {
+    apply_edit_result_with_mentions(core, chat, id, stanza_id, text, Vec::new(), encoded_raw);
+}
+
+pub(crate) fn apply_edit_result_with_mentions(
     core: &Core,
     chat: &ChatId,
     id: &MessageId,
     stanza_id: String,
     text: &str,
+    mentions: Vec<Mention>,
     encoded_raw: &[u8],
 ) {
     let (rejected, confirmed) = {
@@ -271,6 +308,7 @@ pub(crate) fn apply_edit_result(
             chat: chat.clone(),
             id: id.clone(),
             new_body: text.to_owned(),
+            new_mentions: mentions,
             new_raw: encoded_raw.to_vec(),
             edited_at: core.effective_now(),
         };
@@ -284,10 +322,7 @@ pub(crate) fn apply_edit_result(
         tracing::warn!(code = %code, "message edit rejected by server");
         return core.error(
             Some(chat),
-            errors::friendly_action_error(
-                "Couldn't edit the message. Try again.",
-                &format!("code={code}"),
-            ),
+            errors::friendly_action_error("Couldn't edit the message. Try again.", &format!("code={code}")),
         );
     }
     if let Some(action) = confirmed {
@@ -295,12 +330,18 @@ pub(crate) fn apply_edit_result(
     }
 }
 
-pub async fn edit(
+#[cfg(test)]
+pub async fn edit(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId, id: MessageId, text: String) {
+    edit_with_mentions(core, client, chat, id, text, Vec::new()).await;
+}
+
+pub async fn edit_with_mentions(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
     chat: ChatId,
     id: MessageId,
     text: String,
+    mentions: Vec<Mention>,
 ) {
     let chat = core.resolve_merged(&chat);
     let Some(message) = core
@@ -332,7 +373,9 @@ pub async fn edit(
     let decoded_raw = old_raw
         .as_deref()
         .and_then(|bytes| whatsapp_rust::waproto::codec::message_decode(bytes).ok());
-    let Some(content) = edited_message_content(&message.kind, decoded_raw, &text) else {
+    let Some(content) =
+        edited_message_content_with_mentions(&message.kind, decoded_raw, &text, &mentions)
+    else {
         return core.error(Some(chat), "This message cannot be edited");
     };
     let encoded_raw = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&content);
@@ -399,12 +442,13 @@ pub async fn edit(
             );
         }
     };
-    apply_edit_result(
+    apply_edit_result_with_mentions(
         &core,
         &chat,
         &id,
         res.message_id.to_string(),
         &text,
+        mentions,
         &encoded_raw,
     );
 }

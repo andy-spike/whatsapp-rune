@@ -293,6 +293,7 @@ pub enum PendingAction {
         chat: ChatId,
         id: MessageId,
         new_body: String,
+        new_mentions: Vec<Mention>,
         new_raw: Vec<u8>,
         edited_at: i64,
     },

@@ -73,6 +73,17 @@ pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+pub(crate) fn is_allowed_avatar_cdn_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() || lower.contains('%') || lower.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    lower == "pps.whatsapp.net"
+        || lower.ends_with(".whatsapp.net")
+        || lower.ends_with(".fbcdn.net")
+        || lower.ends_with(".cdninstagram.com")
+}
+
 fn is_disallowed_hostname(host: &str) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     lower.is_empty()
@@ -164,7 +175,7 @@ fn resolve_redirect_url(base_url: &str, location: &str) -> Option<String> {
 }
 
 #[derive(Debug)]
-struct PinnedResolver(Vec<SocketAddr>);
+pub(crate) struct PinnedResolver(pub(crate) Vec<SocketAddr>);
 
 impl ureq::unversioned::resolver::Resolver for PinnedResolver {
     fn resolve(

@@ -276,6 +276,7 @@ fn m9_server_ack_nack_rolls_back_pin_and_keep_and_disconnect_reports_error() {
         )
         .is_none()
     );
+    store.set_message_kept(&chat, &msg.id, true).unwrap();
     assert!(
         core.take_nack_or_register(
             "DC-KEEP".into(),

@@ -303,6 +303,7 @@ pub enum UiCommand {
         chat: ChatId,
         message_id: MessageId,
         text: String,
+        mentions: Vec<Mention>,
     },
     DeleteMessage {
         chat: ChatId,
@@ -738,6 +739,7 @@ pub enum UiCommand {
     StopCallVideo,
     StartCallScreenShare,
     StopCallScreenShare,
+    StopAllCallVideo,
     LoadCallCameras,
     HangUpCall,
     SetCallMuted(bool),

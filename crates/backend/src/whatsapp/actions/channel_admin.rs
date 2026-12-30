@@ -1,9 +1,9 @@
 use super::*;
 use super::outgoing::{
-    MAX_UPLOAD_BYTES, THUMBNAIL_MAX_SIDE, mime_for, process_outgoing_image, upload_bytes_media,
-    upload_file_media,
+    MAX_UPLOAD_BYTES, NewsletterUploadKind, THUMBNAIL_MAX_SIDE, mime_for, newsletter_image_message,
+    newsletter_video_message, process_outgoing_image, upload_newsletter_bytes,
+    upload_newsletter_file,
 };
-use whatsapp_rust::media::{self, ImageOptions, VideoOptions};
 
 pub fn channel_invite_preview_from_metadata(
     code: &str,
@@ -580,7 +580,14 @@ pub async fn send_channel_media(
                 core.error(Some(channel), "Couldn't process that image");
                 return;
             };
-            let upload = match upload_bytes_media(&core, &client, encoded, MediaType::Image).await {
+            let upload = match upload_newsletter_bytes(
+                &core,
+                &client,
+                encoded,
+                NewsletterUploadKind::Image,
+            )
+            .await
+            {
                 Ok(upload) => upload,
                 Err(error) => {
                     core.error(
@@ -610,7 +617,7 @@ pub async fn send_channel_media(
                 Ok(stripped) => stripped,
                 Err(error) => {
                     tracing::warn!(error = %error, "could not strip channel video metadata");
-                    core.error(Some(channel), "Couldn't prepare the video for sending.");
+                    core.error(Some(channel), crate::media::video_prep_user_error(&error));
                     return;
                 }
             };
@@ -631,11 +638,11 @@ pub async fn send_channel_media(
             .ok()
             .flatten()
             .unwrap_or_default();
-            let upload = match upload_file_media(
+            let upload = match upload_newsletter_file(
                 &core,
                 &client,
                 stripped_path,
-                MediaType::Video,
+                NewsletterUploadKind::Video,
                 stripped_len,
             )
             .await
@@ -660,24 +667,8 @@ pub async fn send_channel_media(
         }
     };
     let message = match kind {
-        ChannelMediaKind::Image => {
-            let mut options = ImageOptions::default()
-                .with_mimetype(mime)
-                .with_jpeg_thumbnail(thumbnail);
-            if let Some(caption) = caption {
-                options = options.with_caption(caption);
-            }
-            media::image_message(upload, options)
-        }
-        ChannelMediaKind::Video => {
-            let mut options = VideoOptions::default()
-                .with_mimetype(mime)
-                .with_jpeg_thumbnail(thumbnail);
-            if let Some(caption) = caption {
-                options = options.with_caption(caption);
-            }
-            media::video_message(upload, options)
-        }
+        ChannelMediaKind::Image => newsletter_image_message(upload, mime, thumbnail, caption),
+        ChannelMediaKind::Video => newsletter_video_message(upload, mime, thumbnail, caption),
     };
     if let Err(error) = client.send_message(&jid, message).await {
         tracing::warn!(error = %error, "could not publish channel media post");

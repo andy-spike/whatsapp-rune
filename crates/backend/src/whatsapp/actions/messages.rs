@@ -574,16 +574,18 @@ pub async fn keep_message(
         return core.error(Some(chat), "View-once messages cannot be kept");
     }
     let previous = message.kept;
-    let changed = previous != keep
-        && core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true);
+    let changed = keep
+        && !previous
+        && core.checked(core.store.set_message_kept(&chat, &id, true)) == Some(true);
     if changed {
         core.emit_message(&chat, &id);
-        if keep {
-            core.wake_expiry();
-        }
+        core.wake_expiry();
     }
     let rollback = |core: &Core| {
-        if changed && core.checked(core.store.set_message_kept(&chat, &id, previous)) == Some(true) {
+        if keep
+            && changed
+            && core.checked(core.store.set_message_kept(&chat, &id, previous)) == Some(true)
+        {
             core.emit_message(&chat, &id);
             core.wake_expiry();
         }

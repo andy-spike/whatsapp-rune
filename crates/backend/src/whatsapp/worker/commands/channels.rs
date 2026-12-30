@@ -299,6 +299,7 @@ impl Worker {
             UiCommand::StopCallVideo => self.voip.stop_call_video(&core),
             UiCommand::StartCallScreenShare => self.voip.start_call_screen_share(&core),
             UiCommand::StopCallScreenShare => self.voip.stop_call_screen_share(&core),
+            UiCommand::StopAllCallVideo => self.voip.stop_all_local_video(&core),
             UiCommand::LoadCallCameras => self.voip.load_call_cameras(&core),
             UiCommand::HangUpCall => self.voip.hang_up(&core),
             UiCommand::SetCallMuted(muted) => self.voip.set_call_muted(&core, muted),

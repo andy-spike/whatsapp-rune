@@ -1,13 +1,8 @@
-# whatsapp-rune
+# WhatsApp Rune
 
-A native desktop WhatsApp client for Linux, written in Rust. No Electron, no web view.
+A native WhatsApp desktop client for Linux, built with Rust and [Rune](https://github.com/anomalyco/rune). No Electron, no web view.
 
-- UI: [Rune](https://github.com/anomalyco/rune), `rune-kit` components, `rune-notify` notifications
-- Protocol: [`whatsapp-rust`](https://crates.io/crates/whatsapp-rust)
-- Storage and search: `rusqlite` (bundled SQLite) with FTS5
-
-> `whatsapp-rust` is an **unofficial** protocol client, not affiliated with or endorsed by
-> WhatsApp or Meta. Using it may break WhatsApp's terms and could get an account restricted.
+WhatsApp Rune is currently in **beta**. Daily messaging works as a companion device linked to your phone, with local SQLite + FTS5 search, native notifications, and a lightweight footprint.
 
 ## Install
 
@@ -15,170 +10,132 @@ A native desktop WhatsApp client for Linux, written in Rust. No Electron, no web
 curl -fsSL https://raw.githubusercontent.com/andy-spike/whatsapp-rune/main/install.sh | sh
 ```
 
-You can [read the script](install.sh) first. It installs the app for your user in `~/.local`, adds
-it to the app menu, and installs missing system packages, which is when it asks for your password.
-Run it again to update. It needs a 64-bit Intel or AMD computer with glibc 2.35 or newer.
+You can [read the script](install.sh) before running it. It installs the app for your user in `~/.local`, adds an entry to your application menu, and installs any missing system packages (prompting for your password only when packages need to be added).
 
-- **Tested on:** Ubuntu 22.04 and 24.04, Debian 12, Fedora and Arch. On other distributions it
-  installs the app and lists the packages you need to add.
-- **Fedora:** sending video in calls needs the full `ffmpeg` from RPM Fusion. The script asks before
-  adding it.
-- **Not installed:** GeoClue2, which only the "Use current location" button needs.
+- **Requirements:** Linux on 64-bit Intel/AMD (`x86_64`) with `glibc 2.35` or newer.
+- **Tested distributions:** Ubuntu 22.04 and 24.04, Debian 12, Fedora, and Arch. On other distributions, the app still installs and prints the packages you need to add manually.
+- **Fedora note:** sending video in calls requires full `ffmpeg` from RPM Fusion; the installer asks before enabling it.
 
-To remove the app, add `--uninstall`. Your chats stay unless you also add `--delete-data`:
+### Update
+
+Run the same install command again:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andy-spike/whatsapp-rune/main/install.sh | sh
+```
+
+The app checks GitHub once a day for newer versions and lets you know in-app. You can turn this off in **Settings -> About**.
+
+### Uninstall
+
+Remove the app while keeping your local chats:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/andy-spike/whatsapp-rune/main/install.sh | sh -s -- --uninstall
 ```
 
-The app asks GitHub once a day whether a newer version exists. You can turn this off in
-**Settings → About**.
+Remove the app **and** delete local chats, cache, and logs from this computer (your phone keeps everything):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andy-spike/whatsapp-rune/main/install.sh | sh -s -- --uninstall --delete-data
+```
+
+## Getting started
+
+1. Open **WhatsApp Rune** from your app menu (or run `~/.local/bin/whatsapp-rune`).
+2. On your phone, go to **WhatsApp -> Linked devices -> Link a device**.
+3. Scan the QR code or use a phone-number pairing code.
+
+## Features
+
+- **Messaging:** 1:1 chats, groups, communities, channels, replies, edits, delete for everyone, reactions, stars, labels, archived/locked chats, disappearing messages, drafts, scheduled messages, polls, events (with RSVP), and quick replies.
+- **Media:** photos (standard and HD, with EXIF metadata stripped on upload), videos, animated GIFs, voice notes (OGG/Opus), stickers, albums, view-once media, documents, contact/location cards, camera capture, global media browser, storage manager, and ZIP chat export.
+- **Status:** view and post text, photo, and video statuses, manage audience settings, and browse your own status archive with viewers and likes.
+- **Desktop integration:** system tray (StatusNotifier), native notifications with quick reply and privacy controls, start at login, App Lock (Argon2id password, auto-lock, and lockout), Chat Lock, local Hunspell spell check, and light/dark/system themes.
+- **Calls (experimental):** 1:1 and group voice/video calls, call links, waiting rooms, mute/speaker controls, raised hands, reactions, and screen sharing.
+
+## Keyboard shortcuts
+
+Every shortcut is listed in **Settings -> Shortcuts**. Common defaults:
+
+- `Ctrl+K` — quick switcher
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` — next / previous chat
+- `Ctrl+F` — search in current chat
+- `Ctrl+,` — settings
+- `Ctrl+Alt+L` — lock app
+- `Enter` / `Shift+Enter` — send / new line
+- `Escape` — close the topmost overlay
+
+## Logs and bug reports
+
+Error logs are stored locally in `~/.local/state/whatsapp-rune/logs/` (honouring `XDG_STATE_HOME`). They never leave your machine and automatically redact phone numbers, chat IDs, URLs, and file paths.
+
+You can open the log folder or start a pre-filled bug report directly from **Settings -> About**.
 
 ## Build from source
 
-A recent stable Rust (edition 2024), a C compiler, CMake, and these runtime libraries: Wayland or
-X11, `libxkbcommon`, fontconfig, a Vulkan loader plus your GPU's driver, and ALSA or
-PulseAudio/PipeWire for voice notes.
+Requires recent stable Rust (edition 2024), a C/C++ compiler, CMake, and standard desktop runtime libraries (Wayland or X11, `libxkbcommon`, `fontconfig`, Vulkan loader + GPU driver, and ALSA or PulseAudio/PipeWire):
 
 ```sh
-# Arch (pick the vulkan-* driver for your GPU)
+# Arch (pick the vulkan-* driver matching your GPU)
 sudo pacman -S base-devel cmake wayland libxkbcommon fontconfig vulkan-icd-loader vulkan-radeon alsa-lib libpulse
+
 # Fedora
 sudo dnf install gcc gcc-c++ cmake wayland-devel libxkbcommon-devel fontconfig vulkan-loader mesa-vulkan-drivers alsa-lib pulseaudio-libs
+
 # Debian / Ubuntu
 sudo apt install build-essential cmake libwayland-client0 libxkbcommon0 libfontconfig1 libvulkan1 mesa-vulkan-drivers libasound2 libpulse0
 ```
 
-Optional desktop tools:
-
-- `ffmpeg` (with `libx264`) and `ffprobe` on `PATH`: sending videos and animated GIFs,
-  video calls, sending screen shares, taking photos, video playback/previews/posters, and GIF
-  playback.
-- GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire support plus the XDG ScreenCast
-  portal: sending screen shares.
-- GeoClue2 over D-Bus: the "Use current location" button in the location dialog.
-- A Hunspell dictionary package (for example `hunspell-en-us`): spell check.
-
-The system tray needs a StatusNotifier host. Without one, closing the window quits.
-
-## Run
+Run from a checkout:
 
 ```sh
-cargo run              # debug
-cargo run --release    # optimised
+cargo run --release
 ```
 
-Link the app from your phone (Linked devices) with the QR code or a phone-number pairing code.
+Install the binary and desktop entry from source:
 
-Data lives in `~/.local/share/whatsapp-rune/` (messages and session keys) and
-`~/.cache/whatsapp-rune/` (media), honouring `XDG_DATA_HOME` and `XDG_CACHE_HOME`.
-The databases are not encrypted.
+```sh
+cargo install --path .
+./assets/install-desktop.sh
+```
 
-Before an update changes the message database, the app saves a copy next to it
-(`whatsapp-app.db.backup-v<N>`). Only the latest copy is kept. It is deleted after 7 days or when
-you log out.
+### Development
 
-The error log is in `~/.local/state/whatsapp-rune/logs/` (honouring `XDG_STATE_HOME`). It stays on
-your computer and removes phone numbers, chat IDs, links and file paths. **Settings → About** opens
-the folder and the problem report form.
+- See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate layout and design rules. The UI thread never touches the network or database.
+- Verify changes locally:
 
-### Features
+```sh
+scripts/guardrails.sh
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+scripts/a11y_check.sh
+```
 
-- Chats and groups: direct and group chats, channels, communities, labels, stars,
-  archived/locked chats, disappearing messages, drafts, scheduled messages, quick replies,
-  polls, events with RSVP and extra guests, and interactive/business messages and orders.
-- Media: images, GIFs, video and audio playback, voice notes, stickers, albums, view-once,
-  documents, contact and location cards, a global media browser, storage management with
-  per-chat media clearing and deletion, chat export to a ZIP file, and photo capture from a
-  camera.
-- Calls (experimental, including screen sharing): one-to-one and group voice/video calls, group grid, waiting room and admission,
-  call links with preview and join, mute/speaker controls, reactions, raised hands, call
-  history and favorite contacts. Sending a screen share is offered in group video calls and
-  video call links; remote screen shares can be viewed.
-- Status: text/photo/video statuses, viewers and reactions, audience controls, and an archive
-  of your own statuses with viewers, likes, and delete-one/delete-all actions.
-- Desktop: app lock with an Argon2id password, auto-lock, lockout and forgotten-password
-  logout wiping local data; notification privacy; tray and start-at-login (optionally hidden);
-  local Hunspell spell check; light/dark/system themes.
-
-### Optional: `rune dev`
-
-Install the CLI at the same Rune revision as the app:
+- Headless UI snapshots (no login needed): `cargo run -- --list-scenes` and `cargo run -- --snap preview.png --scene chat-dark --settle`.
+- Optional live reload with `rune dev`:
 
 ```sh
 cargo install --git https://github.com/anomalyco/rune --rev 88755652cd7e495d87e7ba2af0199b80e148bd85 rune-cli
 rune dev
 ```
 
-### Desktop entry and icon
+- **Release process:** update the version in `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, commit, and push a matching tag (e.g. `v0.1.0`). GitHub Actions builds the Ubuntu 22.04 package, runs install tests across 5 distributions, and creates a draft release. Publish it as the latest release (not a GitHub pre-release) so `install.sh` and update checks find it.
+- **Rune pin:** pinned to `88755652cd7e495d87e7ba2af0199b80e148bd85` in `Cargo.toml` (`rune`, `rune-kit`, `rune-notify`, `rune-dbus`).
 
-```sh
-cargo install --path .        # puts `whatsapp-rune` on PATH
-./assets/install-desktop.sh
-```
+## Good to know
 
-## Keyboard shortcuts
-
-Every shortcut is listed in **Settings → Shortcuts**; `src/ui/shortcuts.rs` is the only
-shortcut table. Defaults include `Ctrl+K` quick switcher, `Ctrl+Tab` / `Ctrl+Shift+Tab` next
-and previous chat, `Ctrl+F` search in chat, `Ctrl+,` settings, `Ctrl+Alt+L` lock, `Enter` send,
-`Shift+Enter` new line, and `Escape` close the topmost overlay.
-
-## Test and preview
-
-```sh
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo run -- --snap preview.png --scene chat-dark
-scripts/a11y_check.sh      # checks every scene for unnamed/unfocusable actions
-```
-
-`--snap` renders one scene with demo data to a PNG, without connecting.
-List every scene with `cargo run -- --list-scenes`.
-
-## Release
-
-1. Set the new version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit.
-2. Push a matching tag, for example `v0.1.0-beta.1`.
-3. GitHub builds the package on Ubuntu 22.04, tests `install.sh` on every supported distribution and
-   creates a draft release.
-4. Review the draft and publish it as the latest release, not as a pre-release: the install command
-   and the update notice only see the latest release.
-
-`scripts/build-release.sh` makes the same package locally, and
-`scripts/test-install.sh ubuntu:24.04 dist` tests it in a container.
-
-## Architecture
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate map, folder map and state-machine rules.
-The UI thread never touches the network or database.
-
-## Known limitations
-
-- Sending a screen share is only offered in group video calls and video call links; one-to-one
-  calls and voice calls do not offer it. Receiving remote screen shares is supported.
-- Sending videos and animated GIFs, video calls, screen sharing and photo capture need `ffmpeg`
-  on `PATH`; sending animated GIFs, calls and screen sharing also need `libx264`. Video playback,
-  previews and posters need `ffmpeg` and `ffprobe`; GIF playback needs `ffmpeg`. Video calls and
-  photo capture need a V4L2 camera (`/dev/video*`).
-- Sending screen shares needs GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire
-  support, `ffmpeg` with `libx264`, and the XDG ScreenCast desktop portal.
-- "Use current location" needs GeoClue2 over D-Bus. Sending live location is not supported:
-  the app sends static locations (typed coordinates, a map link, or the current position) and
-  displays incoming live-location updates and cancellations.
-- Spell check needs a Hunspell dictionary installed; without one the setting shows the missing
-  package to install.
-- Business catalogs and collections are not shown: `whatsapp-rust` requires a visitor catalog
-  token for other businesses that the client does not obtain
-  (`BusinessError::CatalogVisitorTokenRequired`).
-- Call transfer is not offered: `whatsapp-rust` 0.9 exposes no call-transfer API.
+- **Unofficial client:** WhatsApp Rune uses [`whatsapp-rust`](https://crates.io/crates/whatsapp-rust) and is not affiliated with or endorsed by WhatsApp or Meta. Third-party protocol clients fall outside WhatsApp's official terms of service, which carries a risk of temporary or permanent account restrictions.
+- **Beta software:** Core messaging is ready for everyday testing, while voice/video calls and screen sharing are still experimental. Expect rough edges and report issues you run into.
+- **Local data on disk:** Messages and session keys are stored in `~/.local/share/whatsapp-rune/` and cached media in `~/.cache/whatsapp-rune/` (honouring `XDG_DATA_HOME` and `XDG_CACHE_HOME`). The local SQLite databases are not encrypted on disk; rely on your system's full-disk encryption and in-app App Lock if you share your computer. Before schema upgrades, a temporary backup (`whatsapp-app.db.backup-v<N>`) is kept for up to 7 days or until you log out.
+- **Optional desktop tools:**
+  - `ffmpeg` (with `libx264`) and `ffprobe`: video/GIF sending and playback, video calls, screen sharing, and camera capture (video calls and camera also need a V4L2 `/dev/video*` device).
+  - GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire + XDG ScreenCast portal: sending screen shares (available in group video calls and video call links; receiving works anywhere).
+  - GeoClue2 over D-Bus (not auto-installed): the "Use current location" button.
+  - A Hunspell dictionary package (e.g. `hunspell-en-us`): spell check.
+  - A StatusNotifier tray host: keeps the app running in the tray when closed (without one, closing the window quits).
+- **Current protocol limitations:** Outgoing live location sharing (incoming live locations are displayed), third-party business catalogs, and call transfer are not supported by the underlying protocol layer.
 
 ## License
 
 [MIT](LICENSE)
-
-## Rune pin
-
-Pinned to revision `88755652cd7e495d87e7ba2af0199b80e148bd85`. When bumping it, update `rune`,
-`rune-kit`, `rune-notify` and every `[patch.crates-io]` entry in `Cargo.toml` together, then
-check that `cargo check` reports no unused patches.

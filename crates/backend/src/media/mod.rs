@@ -30,7 +30,7 @@ pub use core::video_decode::{
     VIDEO_PREVIEW_MAX_SECS, VideoDecodeJob, VideoDecodeOutcome, VideoProbeInfo, decode_gif_frames,
     decode_video_preview, extract_video_poster, normalize_gif_delay_ms, probe_video,
     remove_video_posters_for, scaled_dimensions, spawn_video_decode, strip_video_metadata,
-    video_poster_cache_path,
+    transcode_gif_to_mp4, video_poster_cache_path, video_prep_user_error,
 };
 pub use core::waveform::{WAVEFORM_BINS, compute_waveform};
 pub use voip_audio::{

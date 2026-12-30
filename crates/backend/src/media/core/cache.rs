@@ -92,6 +92,8 @@ fn is_stale_temp_file(name: &str) -> bool {
     name.ends_with(".part")
         || name.contains(".part-")
         || (name.starts_with("tmp-") && name.ends_with(".wav"))
+        || name.starts_with(".strip-")
+        || name.starts_with(".gif-transcode-")
 }
 
 pub fn remove_stale_part_files(
@@ -413,5 +415,40 @@ mod tests {
         assert!(!fresh_wav.exists());
         assert!(real_wav.exists());
         assert!(other_tmp.exists());
+    }
+
+    #[test]
+    fn remove_stale_part_files_cleans_strip_and_gif_transcode_temp_files() {
+        let dir = TestDir::new();
+        let old = SystemTime::now() - std::time::Duration::from_secs(1200);
+        let strip_tmp = dir.path().join(".strip-1234-0.mp4");
+        let gif_tmp = dir.path().join(".gif-transcode-1234-1.mp4");
+        let fresh_gif_tmp = dir.path().join(".gif-transcode-1234-2.mp4");
+        let keep = dir.path().join("video.mp4");
+        for file in [&strip_tmp, &gif_tmp, &fresh_gif_tmp, &keep] {
+            fs::write(file, b"bytes").unwrap();
+        }
+        for file in [&strip_tmp, &gif_tmp, &keep] {
+            File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        assert_eq!(
+            remove_stale_part_files(dir.path(), std::time::Duration::from_secs(600)).unwrap(),
+            2
+        );
+        assert!(!strip_tmp.exists());
+        assert!(!gif_tmp.exists());
+        assert!(fresh_gif_tmp.exists());
+        assert!(keep.exists());
+        assert_eq!(
+            remove_stale_part_files(dir.path(), std::time::Duration::ZERO).unwrap(),
+            1
+        );
+        assert!(!fresh_gif_tmp.exists());
+        assert!(keep.exists());
     }
 }

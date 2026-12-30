@@ -456,10 +456,20 @@ fn neon_l5_clean_pending_wipe_disk_removes_sticker_and_part_temp_files() {
     let sticker_tmp = cache_dir.join(".sticker-123-1.tmp");
     let hidden_part = cache_dir.join(".part-123-1");
     let suffix_part = cache_dir.join("download.part");
+    let strip_tmp = cache_dir.join(".strip-123-2.mp4");
+    let gif_tmp = cache_dir.join(".gif-transcode-123-3.mp4");
     let plain_tmp = cache_dir.join("tmp-abc");
     let keep = cache_dir.join("keep.txt");
     let part_dir = cache_dir.join(".part-dir");
-    for file in [&sticker_tmp, &hidden_part, &suffix_part, &plain_tmp, &keep] {
+    for file in [
+        &sticker_tmp,
+        &hidden_part,
+        &suffix_part,
+        &strip_tmp,
+        &gif_tmp,
+        &plain_tmp,
+        &keep,
+    ] {
         std::fs::write(file, b"bytes").unwrap();
     }
     std::fs::create_dir_all(&part_dir).unwrap();
@@ -470,6 +480,8 @@ fn neon_l5_clean_pending_wipe_disk_removes_sticker_and_part_temp_files() {
     assert!(!sticker_tmp.exists());
     assert!(!hidden_part.exists());
     assert!(!suffix_part.exists());
+    assert!(!strip_tmp.exists());
+    assert!(!gif_tmp.exists());
     assert!(!plain_tmp.exists());
     assert!(keep.exists());
     assert!(part_dir.exists());

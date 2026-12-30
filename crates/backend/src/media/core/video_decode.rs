@@ -1,10 +1,9 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use image::AnimationDecoder;
 use image::codecs::gif::GifDecoder;
@@ -26,9 +25,6 @@ pub const VIDEO_PREVIEW_MAX_FPS: u32 = 15;
 pub const VIDEO_PREVIEW_MAX_SECS: f64 = 20.0;
 pub const VIDEO_PREVIEW_MAX_FRAMES: usize = 240;
 pub const VIDEO_POSTER_DIR: &str = "video-posters";
-const VIDEO_STRIP_TIMEOUT: Duration = Duration::from_secs(60);
-const VIDEO_STRIP_POLL: Duration = Duration::from_millis(25);
-const STDERR_CAPTURE_LIMIT: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodedFrame {
@@ -315,7 +311,7 @@ pub fn probe_video(path: &Path) -> Option<VideoProbeInfo> {
     })
 }
 
-fn set_private(path: &Path) {
+pub(super) fn set_private(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -333,7 +329,7 @@ fn ffmpeg_not_found(error: io::Error, tool: &str) -> MediaError {
     }
 }
 
-fn compact_stderr(bytes: &[u8]) -> String {
+pub(super) fn compact_stderr(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
     if trimmed.chars().count() > 200 {
@@ -635,134 +631,9 @@ pub fn decode_video_preview(
     })
 }
 
-struct TempFileGuard(Option<PathBuf>);
-
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self { Self(Some(path)) }
-    fn path(&self) -> &Path { self.0.as_deref().unwrap_or_else(|| Path::new("")) }
-    fn disarm(mut self) { self.0 = None; }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() { let _ = fs::remove_file(path); }
-    }
-}
-
-fn strip_container_extension(src: &Path, dst: &Path) -> &'static str {
-    const ALLOWED: &[&str] = &["mp4", "mov", "m4v", "3gp", "webm", "mkv"];
-    for candidate in [dst, src] {
-        if let Some(ext) = candidate.extension().and_then(|e| e.to_str()) {
-            let lower = ext.to_ascii_lowercase();
-            if let Some(&allowed) = ALLOWED.iter().find(|&&item| item == lower) {
-                return allowed;
-            }
-        }
-    }
-    "mp4"
-}
-
-fn create_private_temp_file(parent: &Path, ext: &str) -> std::result::Result<TempFileGuard, String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    for _ in 0..16 {
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!(".strip-{}-{seq}.{ext}", std::process::id()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(&path) {
-            Ok(_) => return Ok(TempFileGuard::new(path)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("could not create temporary file: {error}")),
-        }
-    }
-    Err("could not allocate temporary file".to_owned())
-}
-
-fn wait_child_with_timeout(
-    mut child: Child,
-    timeout: Duration,
-) -> std::result::Result<(ExitStatus, Vec<u8>), String> {
-    let mut stderr_pipe = child.stderr.take();
-    let stderr_thread = std::thread::spawn(move || {
-        let mut captured = Vec::new();
-        if let Some(pipe) = stderr_pipe.as_mut() {
-            let mut buf = [0u8; 1024];
-            loop {
-                match pipe.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(read) if captured.len() < STDERR_CAPTURE_LIMIT => {
-                        let take = read.min(STDERR_CAPTURE_LIMIT - captured.len());
-                        captured.extend_from_slice(&buf[..take]);
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        }
-        captured
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stderr_thread.join();
-                return Err("ffmpeg timed out stripping video metadata".to_owned());
-            }
-            Ok(None) => std::thread::sleep(VIDEO_STRIP_POLL),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stderr_thread.join();
-                return Err(format!("could not wait for ffmpeg: {error}"));
-            }
-        }
-    };
-    Ok((status, stderr_thread.join().unwrap_or_default()))
-}
-
-pub fn strip_video_metadata(src: &Path, dst: &Path) -> std::result::Result<(), String> {
-    let input = fs::canonicalize(src)
-        .map_err(|error| format!("could not access video file: {error}"))?;
-    if !input.is_file() { return Err("video source is not a regular file".to_owned()); }
-    if dst.file_name().is_none() { return Err("invalid destination video path".to_owned()); }
-    let parent = dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    crate::domain::platform_fs::create_private_dir(parent)
-        .map_err(|error| format!("could not create destination directory: {error}"))?;
-    let ext = strip_container_extension(&input, dst);
-    let temp = create_private_temp_file(parent, ext)?;
-    let mut command = Command::new("ffmpeg");
-    command
-        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-i"])
-        .arg(&input)
-        .args([
-            "-map", "0:v?", "-map", "0:a?", "-c", "copy",
-            "-map_metadata", "-1", "-map_metadata:s:v", "-1", "-map_metadata:s:a", "-1",
-            "-map_chapters", "-1", "-fflags", "+bitexact",
-        ]);
-    if !matches!(ext, "webm" | "mkv") { command.args(["-movflags", "+faststart"]); }
-    command.arg("-y").arg(temp.path()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let child = command.spawn().map_err(|error| ffmpeg_not_found(error, "ffmpeg").to_string())?;
-    let (status, stderr) = wait_child_with_timeout(child, VIDEO_STRIP_TIMEOUT)?;
-    let valid = status.success() && fs::metadata(temp.path()).is_ok_and(|m| m.is_file() && m.len() > 0);
-    if !valid {
-        let reason = compact_stderr(&stderr);
-        return Err(if reason.is_empty() {
-            "could not strip video metadata".to_owned()
-        } else {
-            format!("could not strip video metadata: {reason}")
-        });
-    }
-    set_private(temp.path());
-    fs::rename(temp.path(), dst).map_err(|error| format!("could not finalize stripped video: {error}"))?;
-    temp.disarm();
-    Ok(())
-}
+pub use super::video_strip::{
+    strip_video_metadata, transcode_gif_to_mp4, video_prep_user_error,
+};
 
 #[cfg(test)]
 #[path = "video_decode_tests.rs"]

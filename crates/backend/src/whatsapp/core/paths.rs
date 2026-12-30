@@ -37,7 +37,9 @@ pub(crate) fn clean_temp_cache_dir(cache_dir: &Path) -> bool {
             || (!is_dir
                 && ((name.starts_with(".sticker-") && name.ends_with(".tmp"))
                     || name.starts_with(".part-")
-                    || name.ends_with(".part")));
+                    || name.ends_with(".part")
+                    || name.starts_with(".strip-")
+                    || name.starts_with(".gif-transcode-")));
         if !is_temp {
             continue;
         }

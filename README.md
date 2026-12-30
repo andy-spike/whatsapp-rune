@@ -51,8 +51,9 @@ sudo apt install build-essential cmake libwayland-client0 libxkbcommon0 libfontc
 
 Optional desktop tools:
 
-- `ffmpeg` (with `libx264`) and `ffprobe` on `PATH`: video calls, sending screen shares, taking
-  photos, video playback/previews/posters, and GIF playback.
+- `ffmpeg` (with `libx264`) and `ffprobe` on `PATH`: sending videos and animated GIFs,
+  video calls, sending screen shares, taking photos, video playback/previews/posters, and GIF
+  playback.
 - GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire support plus the XDG ScreenCast
   portal: sending screen shares.
 - GeoClue2 over D-Bus: the "Use current location" button in the location dialog.
@@ -156,10 +157,10 @@ The UI thread never touches the network or database.
 
 - Sending a screen share is only offered in group video calls and video call links; one-to-one
   calls and voice calls do not offer it. Receiving remote screen shares is supported.
-- Video calls, screen sharing and photo capture need `ffmpeg` on `PATH`; calls and screen
-  sharing also need `libx264`. Video playback, previews and posters need `ffmpeg` and
-  `ffprobe`; GIF playback needs `ffmpeg`. Video calls and photo capture need a V4L2 camera
-  (`/dev/video*`).
+- Sending videos and animated GIFs, video calls, screen sharing and photo capture need `ffmpeg`
+  on `PATH`; sending animated GIFs, calls and screen sharing also need `libx264`. Video playback,
+  previews and posters need `ffmpeg` and `ffprobe`; GIF playback needs `ffmpeg`. Video calls and
+  photo capture need a V4L2 camera (`/dev/video*`).
 - Sending screen shares needs GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire
   support, `ffmpeg` with `libx264`, and the XDG ScreenCast desktop portal.
 - "Use current location" needs GeoClue2 over D-Bus. Sending live location is not supported:

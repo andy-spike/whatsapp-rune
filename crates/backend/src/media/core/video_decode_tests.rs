@@ -170,3 +170,131 @@ fn strip_video_metadata_fails_closed_for_corrupt_and_missing_inputs() {
     assert!(strip_video_metadata(&missing, &dst).is_err());
     assert!(!dst.exists());
 }
+
+fn synthesize_animated_gif(path: &Path) -> bool {
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=63x47:rate=10:duration=0.6",
+            "-y",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    status.is_ok_and(|s| s.success()) && path.is_file()
+}
+
+fn ffprobe_video_stream(path: &Path) -> Option<serde_json::Value> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-count_frames",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-i",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+#[test]
+fn transcode_gif_to_mp4_produces_private_multiframe_h264_and_handles_odd_dims() {
+    let dir = TestDir::new();
+    let src = dir.path().join("anim.gif");
+    let dst = dir.path().join("nested").join("anim.mp4");
+    if !synthesize_animated_gif(&src) {
+        return;
+    }
+    let result = transcode_gif_to_mp4(&src, &dst);
+    let Ok(()) = result else {
+        let err = result.unwrap_err();
+        if err.contains("libx264") || err.contains("Unknown encoder") {
+            return;
+        }
+        panic!("unexpected transcode error: {err}");
+    };
+    assert!(dst.is_file());
+    let probe = probe_video(&dst).expect("probe transcoded gif");
+    assert_eq!((probe.width, probe.height), (62, 46));
+    assert!(!probe.has_audio);
+
+    let streams = ffprobe_video_stream(&dst).expect("ffprobe stream");
+    let video = streams["streams"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|s| s["codec_type"] == "video"))
+        .expect("video stream");
+    assert_eq!(video["codec_name"].as_str(), Some("h264"));
+    assert_eq!(video["pix_fmt"].as_str(), Some("yuv420p"));
+    let frames: u64 = video["nb_read_frames"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    assert!(frames >= 2, "expected multiple frames, got {frames}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&dst).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn transcode_gif_to_mp4_fails_closed_for_corrupt_and_missing_inputs() {
+    let dir = TestDir::new();
+    let corrupt = dir.path().join("corrupt.gif");
+    let missing = dir.path().join("missing.gif");
+    let out_dir = dir.path().join("out");
+    let dst = out_dir.join("anim.mp4");
+    fs::write(&corrupt, b"not a gif").unwrap();
+
+    assert!(transcode_gif_to_mp4(&corrupt, &dst).is_err());
+    assert!(!dst.exists());
+    let leftovers: Vec<_> = fs::read_dir(&out_dir)
+        .map(|entries| entries.flatten().collect())
+        .unwrap_or_default();
+    assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+
+    assert!(transcode_gif_to_mp4(&missing, &dst).is_err());
+    assert!(!dst.exists());
+}
+
+#[test]
+fn video_prep_user_error_maps_missing_ffmpeg_clearly() {
+    assert_eq!(
+        video_prep_user_error("ffmpeg is required to send videos"),
+        "ffmpeg is required to send videos"
+    );
+    assert_eq!(
+        video_prep_user_error("ffmpeg is required to send animated GIFs"),
+        "ffmpeg is required to send animated GIFs"
+    );
+    assert_eq!(
+        video_prep_user_error("required tool missing: ffmpeg"),
+        "ffmpeg is required to send videos"
+    );
+    assert_eq!(
+        video_prep_user_error("could not strip video metadata: invalid data"),
+        "Couldn't prepare the video for sending."
+    );
+}

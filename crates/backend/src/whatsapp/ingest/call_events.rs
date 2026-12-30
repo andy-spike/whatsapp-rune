@@ -9,7 +9,7 @@ pub fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> 
     match &incoming.action {
         CallAction::Offer { caller_pn, .. } => {
             if let Some(pn) = caller_pn {
-                core.learn(&incoming.from, pn);
+                let _ = core.learn_if_unknown(&incoming.from, pn);
             }
             ring_incoming_call(core, incoming, &call_id)
         }

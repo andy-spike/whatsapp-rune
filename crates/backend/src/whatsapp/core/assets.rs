@@ -32,7 +32,7 @@ impl Core {
         let since = self
             .effective_now()
             .saturating_sub(crate::domain::STATUS_TTL_SECS);
-        let Some(statuses) = self.checked(self.store.list_active_statuses(since)) else {
+        let Some(statuses) = self.checked(self.store.list_statuses_unpruned(0)) else {
             return 0;
         };
         let Some(archived) = self.checked(self.store.list_archived_own_statuses(since)) else {

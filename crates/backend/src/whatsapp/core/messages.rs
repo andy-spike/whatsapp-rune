@@ -256,6 +256,23 @@ impl Core {
         }
     }
 
+    pub fn learn_if_unknown(&self, a: &Jid, b: &Jid) -> bool {
+        let (newly_learned, compatible) = {
+            let mut lids = lock(&self.lids);
+            if let Some(lid) = lids.learn_if_unknown(a, b) {
+                let learned = lids.pn_for(&lid).map(|pn| (lid.clone(), pn.to_owned()));
+                (learned, true)
+            } else {
+                (None, lids.has_mapping(a, b))
+            }
+        };
+        if let Some((lid, pn)) = newly_learned {
+            let _ = self.checked(self.store.upsert_lid_pn(&lid, &pn));
+            self.merge_chats(&ChatId::new(lid), &ChatId::new(pn));
+        }
+        compatible
+    }
+
     pub fn merge_chats(&self, from: &ChatId, into: &ChatId) {
         if from == into {
             return;

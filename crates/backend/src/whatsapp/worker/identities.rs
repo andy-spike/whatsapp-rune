@@ -25,6 +25,21 @@ fn learn_fenced(core: &Core, a: &whatsapp_rust::Jid, b: &whatsapp_rust::Jid, epo
     core.learn(a, b);
 }
 
+fn learn_fenced_if_unknown(
+    core: &Core,
+    a: &whatsapp_rust::Jid,
+    b: &whatsapp_rust::Jid,
+    epoch: u64,
+) -> bool {
+    let Some((db_epoch, _guard)) = core.begin_blocking_db_work() else {
+        return true;
+    };
+    if db_epoch != epoch || core.is_fenced(epoch) {
+        return true;
+    }
+    core.learn_if_unknown(a, b)
+}
+
 pub(super) async fn learn_batch_identities(
     core: &Core,
     client: &Client,
@@ -86,8 +101,20 @@ pub(super) async fn learn_identities(core: &Core, client: &Client, event: &Event
             caller_pn: Some(pn),
             ..
         } = &call.action
+        && !learn_fenced_if_unknown(core, &call.from, pn, epoch)
+        && !core.is_fenced(epoch)
+        && call.from.is_lid()
+        && !call.from.is_group()
+        && pn.is_pn()
     {
-        learn_fenced(core, &call.from, pn, epoch);
+        let result = client.get_lid_pn_entry(&call.from).await;
+        if !core.is_fenced(epoch)
+            && let Ok(Some(entry)) = result
+            && let Some(authoritative_pn) =
+                super::jid::parse(&format!("{}@s.whatsapp.net", entry.phone_number))
+        {
+            learn_fenced(core, &call.from, &authoritative_pn, epoch);
+        }
     }
     if let Event::FavoritesUpdate(update) = event {
         for favorite in &update.action.favorites {

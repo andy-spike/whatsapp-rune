@@ -10,6 +10,60 @@ pub(super) fn entry_is_kept(entry: &wa::WebMessageInfo) -> bool {
     entry.keep_in_chat.as_option().and_then(|k| k.keep_type) == Some(wa::KeepType::KeepForAll)
 }
 
+pub(super) fn entry_ephemeral_fields(
+    entry: &wa::WebMessageInfo,
+    message: Option<&wa::Message>,
+) -> (u32, i64) {
+    let expiration = message
+        .map(ephemeral_expiration_of)
+        .filter(|&secs| secs > 0)
+        .or(entry.ephemeral_duration)
+        .unwrap_or(0);
+    let start = if expiration > 0 {
+        entry
+            .ephemeral_start_timestamp
+            .and_then(normalize_secs)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    (expiration, start)
+}
+
+pub(super) fn is_ephemeral_expired(
+    core: &Core,
+    ephemeral_expiration: u32,
+    ephemeral_start: i64,
+    fallback_ts: i64,
+) -> bool {
+    if ephemeral_expiration == 0 || !core.has_server_clock() {
+        return false;
+    }
+    let base = if ephemeral_start > 0 {
+        ephemeral_start
+    } else {
+        fallback_ts
+    };
+    base > 0 && base.saturating_add(i64::from(ephemeral_expiration)) <= core.effective_now()
+}
+
+pub(super) fn dropped_by_history_cutoff(
+    core: &Core,
+    chat: &ChatId,
+    ts: i64,
+    is_offline: bool,
+    recovered: bool,
+) -> bool {
+    let Some((cleared_before, deleted_at)) = core
+        .checked(core.store.get_chat_history_cutoff(chat))
+        .flatten()
+    else {
+        return false;
+    };
+    let cutoff_ts = cleared_before.max(deleted_at);
+    cutoff_ts > 0 && ts > 0 && (ts < cutoff_ts || ((is_offline || recovered) && ts <= cutoff_ts))
+}
+
 pub(super) fn entry_view_once_opened(entry: &wa::WebMessageInfo) -> bool {
     entry.status == Some(wa::web_message_info::Status::PLAYED) || entry.clear_media == Some(true)
 }

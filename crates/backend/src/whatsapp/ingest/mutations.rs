@@ -99,7 +99,7 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
             }
             core.scope_storage_failures(|| match mutation.kind {
                 PendingMutationKind::Edit { body } => edit_inner(
-                    core, chat, target, &author, &body, mutation.timestamp, false, MutationSource::Live,
+                    core, chat, target, &author, &body, None, mutation.timestamp, false, MutationSource::Live,
                 ),
                 PendingMutationKind::Revoke { admin } => revoke_inner(
                     core, chat, target, &author, admin, mutation.timestamp, false, MutationSource::Live,
@@ -109,7 +109,7 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
         } else {
             core.scope_storage_failures(|| match mutation.kind {
                 PendingMutationKind::Edit { body } => edit_inner(
-                    core, chat, target, &author, &body, mutation.timestamp, false, MutationSource::Live,
+                    core, chat, target, &author, &body, None, mutation.timestamp, false, MutationSource::Live,
                 ),
                 PendingMutationKind::Revoke { admin } => revoke_inner(
                     core, chat, target, &author, admin, mutation.timestamp, false, MutationSource::Live,
@@ -196,7 +196,21 @@ pub(super) fn edit_with_source(
     ts: i64,
     source: MutationSource,
 ) {
-    let _ = edit_inner(core, chat, target, author, body, ts, true, source);
+    let _ = edit_inner(core, chat, target, author, body, None, ts, true, source);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn edit_with_mentions(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    body: &str,
+    mentions: Option<&[Mention]>,
+    ts: i64,
+    source: MutationSource,
+) {
+    let _ = edit_inner(core, chat, target, author, body, mentions, ts, true, source);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -206,6 +220,7 @@ fn edit_inner(
     target: &MessageId,
     author: &Author,
     body: &str,
+    mentions: Option<&[Mention]>,
     ts: i64,
     allow_restage: bool,
     source: MutationSource,
@@ -286,7 +301,13 @@ fn edit_inner(
             return ReplayOutcome::Applied;
         }
     }
-    if core.checked(core.store.update_body_at(chat, target, body, ts)) == Some(true) {
+    let updated = match mentions {
+        Some(mentions) => {
+            core.checked(core.store.update_body_and_mentions_at(chat, target, body, mentions, ts))
+        }
+        None => core.checked(core.store.update_body_at(chat, target, body, ts)),
+    };
+    if updated == Some(true) {
         let updated_raw = match &original.kind {
             MessageKind::Text(_) => Some(wa::Message::text(body)),
             MessageKind::Image { .. } | MessageKind::Video { .. } => {

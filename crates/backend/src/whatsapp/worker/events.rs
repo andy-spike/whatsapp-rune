@@ -141,6 +141,7 @@ pub(super) async fn pump(
                         &signals,
                         generation,
                     );
+                    spawn_connect_clock_sync(core.clone(), client.clone(), session_epoch);
                     if signals.send((generation, Signal::Connected)).is_err() {
                         return;
                     }
@@ -260,6 +261,42 @@ impl EventHandler for Forward {
             tracing::warn!("dropped a WhatsApp event because the event pump has stopped");
         }
     }
+}
+
+pub(crate) fn extract_iq_server_timestamp(
+    node: &whatsapp_rust::wacore_binary::NodeRef<'_>,
+) -> Option<i64> {
+    node.attrs()
+        .optional_string("t")
+        .and_then(|s| s.parse::<i64>().ok())
+}
+
+pub(super) fn spawn_connect_clock_sync(core: Arc<Core>, client: Arc<Client>, epoch: u64) {
+    if core.is_fenced(epoch) {
+        return;
+    }
+    tokio::spawn(async move {
+        use whatsapp_rust::wacore::iq::spec::IqSpec;
+        if core.is_fenced(epoch) {
+            return;
+        }
+        let query = whatsapp_rust::wacore::iq::keepalive::KeepaliveSpec::with_timeout(
+            Duration::from_secs(10),
+        )
+        .build_iq();
+        match client.send_iq(query).await {
+            Ok(response_node) => {
+                if !core.is_fenced(epoch)
+                    && let Some(ts) = extract_iq_server_timestamp(response_node.get())
+                {
+                    core.observe_authoritative_server_timestamp(ts);
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "initial connect clock sync iq failed");
+            }
+        }
+    });
 }
 
 fn observe_event_clock(core: &Core, event: &Event) {

@@ -21,6 +21,16 @@ impl LidMap {
         Some(lid)
     }
 
+    pub fn learn_if_unknown(&mut self, a: &Jid, b: &Jid) -> Option<String> {
+        let (lid, pn) = mapping_key(a, b)?;
+        let (lid, pn) = (lid.to_non_ad_string(), pn.to_non_ad_string());
+        if self.pn_by_lid.contains_key(&lid) {
+            return None;
+        }
+        self.pn_by_lid.insert(lid.clone(), pn);
+        Some(lid)
+    }
+
     pub fn has_mapping(&self, a: &Jid, b: &Jid) -> bool {
         let Some((lid, pn)) = mapping_key(a, b) else {
             return false;
@@ -66,10 +76,13 @@ impl LidMap {
         if !jid.is_lid() {
             return own;
         }
+        if let Some(known) = self.pn_for(&own) {
+            return known.to_owned();
+        }
         if let Some(alt) = alt.filter(|alt| alt.is_pn()) {
             return alt.to_non_ad_string();
         }
-        self.pn_for(&own).map_or(own, str::to_owned)
+        own
     }
 
     pub fn canonical_str(&self, jid: &str) -> String {

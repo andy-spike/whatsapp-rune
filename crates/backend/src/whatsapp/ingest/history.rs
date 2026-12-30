@@ -394,7 +394,9 @@ pub fn prepare_history_entries(
         let Some(key) = entry.key.as_option() else { continue };
         let Some(id) = key.id.as_deref().filter(|id| !id.is_empty()) else { continue };
         let id = MessageId::new(id);
-        if deleted_tombstones.contains(&id) {
+        if deleted_tombstones.contains(&id)
+            || core.checked(core.store.has_expired_message_tombstone(chat, &id)) == Some(true)
+        {
             continue;
         }
         if let Some(existing) = existing_map.get(&id)
@@ -421,6 +423,7 @@ pub fn prepare_history_entries(
         if save_history_scheduled_if_missing(core, chat, &id, entry, message) {
             scheduled_changed = true;
         }
+        let mut pushed_secret = false;
         if message.is_some()
             && let Some(secret) = entry_message_secret(entry, message)
         {
@@ -435,6 +438,7 @@ pub fn prepare_history_entries(
             };
             if allow_secret {
                 secrets.push((id.clone(), secret));
+                pushed_secret = true;
             }
         }
         let revoked = message.is_none()
@@ -525,14 +529,23 @@ pub fn prepare_history_entries(
                     }
                     continue;
                 }
+                let effective_ts =
+                    history_effective_timestamp(existing_map.get(&id), entry_ts);
+                let (ephemeral_expiration, ephemeral_start) =
+                    entry_ephemeral_fields(entry, message);
+                let kept = entry_is_kept(entry) && !revoked && !view_once;
+                if !kept && is_ephemeral_expired(core, ephemeral_expiration, ephemeral_start, effective_ts) {
+                    if pushed_secret {
+                        secrets.pop();
+                    }
+                    continue;
+                }
                 let name = sender_name(
                     core,
                     &author.id,
                     from_me,
                     entry.push_name.as_deref().unwrap_or(""),
                 );
-                let effective_ts =
-                    history_effective_timestamp(existing_map.get(&id), entry_ts);
                 let mut new_item = item(
                     core,
                     chat,
@@ -565,15 +578,8 @@ pub fn prepare_history_entries(
                     *live_ended = true;
                     *live_updated_at = Some(effective_ts);
                 }
-                if new_item.ephemeral_expiration == 0 {
-                    new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
-                }
-                if new_item.ephemeral_expiration > 0 {
-                    new_item.ephemeral_start = entry
-                        .ephemeral_start_timestamp
-                        .and_then(normalize_secs)
-                        .unwrap_or(0);
-                }
+                new_item.ephemeral_expiration = ephemeral_expiration;
+                new_item.ephemeral_start = ephemeral_start;
                 new_item.receipt = if from_me {
                     history_receipt(entry.status)
                 } else {
@@ -581,7 +587,7 @@ pub fn prepare_history_entries(
                 };
                 new_item.deleted = revoked;
                 new_item.starred = entry.starred.unwrap_or(false);
-                new_item.kept = entry_is_kept(entry) && !revoked && !view_once;
+                new_item.kept = kept;
                 apply_history_poll_updates(core, &mut new_item.kind, &entry.poll_updates, &author_of);
                 apply_history_event_responses(core, &mut new_item.kind, &entry.event_responses, &author_of);
                 apply_history_reactions(core, &mut new_item, &entry.reactions, &author_of);
@@ -636,19 +642,28 @@ pub fn prepare_history_entries(
                     .unwrap_or(0);
                 let effective_ts =
                     history_effective_timestamp(existing_map.get(&id), entry_ts);
+                let edited_msg = message
+                    .and_then(|m| m.get_base_message().protocol_message.as_option())
+                    .and_then(|p| p.edited_message.as_option());
+                let content_msg = edited_msg.or(message);
+                let view_once = message.is_some_and(|m| m.is_view_once())
+                    || content_msg.is_some_and(|m| m.is_view_once());
+                let (ephemeral_expiration, ephemeral_start) =
+                    entry_ephemeral_fields(entry, content_msg);
+                let kept = entry_is_kept(entry) && !view_once;
+                if !kept && is_ephemeral_expired(core, ephemeral_expiration, ephemeral_start, effective_ts) {
+                    if pushed_secret {
+                        secrets.pop();
+                    }
+                    continue;
+                }
                 let name = sender_name(
                     core,
                     &author.id,
                     from_me,
                     entry.push_name.as_deref().unwrap_or(""),
                 );
-                let edited_msg = message
-                    .and_then(|m| m.get_base_message().protocol_message.as_option())
-                    .and_then(|p| p.edited_message.as_option());
-                let content_msg = edited_msg.or(message);
                 let kind = edited_kind.unwrap_or(MessageKind::Text(body));
-                let view_once = message.is_some_and(|m| m.is_view_once())
-                    || content_msg.is_some_and(|m| m.is_view_once());
                 let mut new_item = item(
                     core,
                     chat,
@@ -661,22 +676,15 @@ pub fn prepare_history_entries(
                     view_once,
                 );
                 new_item.edited = true;
-                if new_item.ephemeral_expiration == 0 {
-                    new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
-                }
-                if new_item.ephemeral_expiration > 0 {
-                    new_item.ephemeral_start = entry
-                        .ephemeral_start_timestamp
-                        .and_then(normalize_secs)
-                        .unwrap_or(0);
-                }
+                new_item.ephemeral_expiration = ephemeral_expiration;
+                new_item.ephemeral_start = ephemeral_start;
                 new_item.receipt = if from_me {
                     history_receipt(entry.status)
                 } else {
                     ReceiptState::Read
                 };
                 new_item.starred = entry.starred.unwrap_or(false);
-                new_item.kept = entry_is_kept(entry) && !view_once;
+                new_item.kept = kept;
                 apply_history_poll_updates(core, &mut new_item.kind, &entry.poll_updates, &author_of);
                 apply_history_event_responses(core, &mut new_item.kind, &entry.event_responses, &author_of);
                 apply_history_reactions(core, &mut new_item, &entry.reactions, &author_of);

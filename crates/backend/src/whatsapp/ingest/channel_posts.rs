@@ -3,33 +3,33 @@ use crate::whatsapp::notifications;
 
 use crate::domain::{ChannelPost, ChannelPostKind};
 
-pub fn channel_kind_from_message(message: &wa::Message) -> ChannelPostKind {
+pub fn channel_kind_from_message(message: &wa::Message) -> Option<ChannelPostKind> {
     let base = message.get_base_message();
-    match convert::kind_of(base) {
-        Some(MessageKind::Text(text)) => ChannelPostKind::Text(text),
-        Some(MessageKind::Image { caption, .. }) => ChannelPostKind::Media {
+    match convert::kind_of(base)? {
+        MessageKind::Text(text) => Some(ChannelPostKind::Text(text)),
+        MessageKind::Image { caption, .. } => Some(ChannelPostKind::Media {
             media_type: "image".to_owned(),
             caption,
-        },
-        Some(MessageKind::Video { caption, .. }) => ChannelPostKind::Media {
+        }),
+        MessageKind::Video { caption, .. } => Some(ChannelPostKind::Media {
             media_type: "video".to_owned(),
             caption,
-        },
-        Some(MessageKind::Document { caption, .. }) => ChannelPostKind::Media {
+        }),
+        MessageKind::Document { caption, .. } => Some(ChannelPostKind::Media {
             media_type: "document".to_owned(),
             caption,
-        },
-        Some(MessageKind::Audio { .. }) => ChannelPostKind::Media {
+        }),
+        MessageKind::Audio { .. } => Some(ChannelPostKind::Media {
             media_type: "audio".to_owned(),
             caption: None,
-        },
-        Some(MessageKind::Sticker { .. }) => ChannelPostKind::Media {
+        }),
+        MessageKind::Sticker { .. } => Some(ChannelPostKind::Media {
             media_type: "sticker".to_owned(),
             caption: None,
-        },
-        Some(MessageKind::Poll {
+        }),
+        MessageKind::Poll {
             question, options, ..
-        }) => ChannelPostKind::Poll {
+        } => Some(ChannelPostKind::Poll {
             question,
             options: options
                 .into_iter()
@@ -39,9 +39,8 @@ pub fn channel_kind_from_message(message: &wa::Message) -> ChannelPostKind {
                 })
                 .collect(),
             my_votes: Vec::new(),
-        },
-        Some(other) => ChannelPostKind::Text(other.preview()),
-        None => ChannelPostKind::Text(String::new()),
+        }),
+        other => Some(ChannelPostKind::Text(other.preview())),
     }
 }
 
@@ -99,14 +98,17 @@ pub fn ingest_channel_post(core: &Core, inbound: &InboundMessage, live: bool) {
         return;
     }
     if let Content::Edit { target, body, .. } = classified {
-        let edited_kind = inbound
+        let Some(edited_kind) = inbound
             .message
             .get_base_message()
             .protocol_message
             .as_option()
             .and_then(|proto| proto.edited_message.as_option())
-            .map(channel_kind_from_message)
-            .unwrap_or(ChannelPostKind::Text(body));
+            .and_then(channel_kind_from_message)
+            .or_else(|| (!body.is_empty()).then_some(ChannelPostKind::Text(body)))
+        else {
+            return;
+        };
         let existing_index = cached
             .iter()
             .position(|post| post.message_id == target)
@@ -155,7 +157,9 @@ pub fn ingest_channel_post(core: &Core, inbound: &InboundMessage, live: bool) {
         info.edit,
         EditAttribute::AdminEdit | EditAttribute::MessageEdit
     );
-    let kind = channel_kind_from_message(&inbound.message);
+    let Some(kind) = channel_kind_from_message(&inbound.message) else {
+        return;
+    };
     let existing_index = cached
         .iter()
         .position(|post| post.message_id == info.id.as_str())

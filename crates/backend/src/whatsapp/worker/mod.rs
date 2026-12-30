@@ -242,6 +242,14 @@ fn startup_housekeeping(core: &Core) {
     actions::retry_pending_file_deletes(core);
 }
 
+pub(crate) fn scrub_opened_view_once_on_shutdown(core: &Core) {
+    if core.is_quarantined() {
+        return;
+    }
+    let _ = core.checked(core.store.scrub_opened_view_once_messages());
+    actions::retry_pending_file_deletes(core);
+}
+
 fn load_secondary_startup_data(core: &Core) {
     let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
         return;
@@ -362,6 +370,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         let _ = done.await;
     }
     flush_drafts(&worker.core, &worker.draft_writes);
+    scrub_opened_view_once_on_shutdown(&worker.core);
     worker.end_session(true).await;
     worker.bg_tasks.shutdown().await;
 }

@@ -193,10 +193,22 @@ pub(super) fn ingest_new_message(
     let group = source.chat.is_group();
     let from_me = author.from_me;
     let chat = core.resolve_merged(chat);
-    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true) {
+    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true)
+        || core.checked(core.store.has_expired_message_tombstone(&chat, &id)) == Some(true)
+    {
+        return None;
+    }
+    let eph = Some(ephemeral_expiration_of(&inbound.message))
+        .filter(|&secs| secs > 0)
+        .or(inbound.ephemeral_expiration)
+        .unwrap_or(0);
+    if is_ephemeral_expired(core, eph, 0, ts) {
         return None;
     }
     let existing = core.checked(core.store.get_message(&chat, &id))?;
+    if existing.is_none() && dropped_by_history_cutoff(core, &chat, ts, info.is_offline, recovered) {
+        return None;
+    }
     if let Some(existing) = existing
         .as_ref()
         .filter(|m| m.kind == MessageKind::Unavailable)
@@ -569,7 +581,14 @@ pub(super) fn message_with_mode_at(
             epoch,
         ),
         Content::Edit { target, body, .. } => {
-            edit_with_source(core, &chat, &MessageId::new(target), &author, &body, ts, MutationSource::Live);
+            let edited_mentions = inbound
+                .message
+                .get_base_message()
+                .protocol_message
+                .as_option()
+                .and_then(|proto| proto.edited_message.as_option())
+                .map(|edited| mentions(core, edited, &body));
+            edit_with_mentions(core, &chat, &MessageId::new(target), &author, &body, edited_mentions.as_deref(), ts, MutationSource::Live);
             None
         }
         Content::EventEdit { target, kind } => {

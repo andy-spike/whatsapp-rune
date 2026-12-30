@@ -397,9 +397,8 @@ pub(super) fn open_gif_dialog(s: &AppUiState, tx: &mut Tx) {
         .filter("All files", &["*"]);
     options.title = "Attach GIF".into();
     tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
-        if s.is_app_lock_locked()
+        if s.is_chat_blocked_by_lock(&chat)
             || s.chat.active_chat.id() != Some(&chat)
-            || s.is_chat_locked_hidden(&chat)
             || !s.active_chat_accessible()
         {
             return;
@@ -422,9 +421,8 @@ pub(super) fn open_video_note_dialog(s: &AppUiState, tx: &mut Tx) {
         .filter("All files", &["*"]);
     options.title = "Choose a video for a video note".into();
     tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
-        if s.is_app_lock_locked()
+        if s.is_chat_blocked_by_lock(&chat)
             || s.chat.active_chat.id() != Some(&chat)
-            || s.is_chat_locked_hidden(&chat)
             || !s.active_chat_accessible()
         {
             return;

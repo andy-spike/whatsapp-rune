@@ -280,7 +280,7 @@ impl AppUiState {
                 if status == MediaStatus::Ready && self.chat.active_chat.id() == Some(&chat) {
                     let _ = self.schedule_gif_prefetch();
                 }
-                let blocked = self.is_app_lock_locked() || self.is_chat_locked_hidden(&chat);
+                let blocked = self.is_chat_blocked_by_lock(&chat);
                 let terminal = matches!(status, MediaStatus::Failed(_) | MediaStatus::Unavailable);
                 if self.media.pending_view_once_open.matches(&chat, &message_id)
                     && (status == MediaStatus::Ready || terminal || blocked)

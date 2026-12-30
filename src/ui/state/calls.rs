@@ -1,6 +1,5 @@
 use super::call::link_dialog::handles_link_dialog_event;
 use super::call::reactions::{CALL_REACTION_LIMIT, CALL_REACTION_SECS};
-use super::calls_favorites::CallFavoritesDialogState;
 use super::core::{INCOMING_CALL_TIMEOUT_SECS, INCOMING_CALL_WAKE_KEY};
 use super::*;
 

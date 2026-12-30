@@ -2,7 +2,6 @@ mod app_lock;
 mod audio;
 mod call;
 mod calls;
-mod calls_favorites;
 mod channels;
 mod chat_list;
 mod chat_view;
@@ -18,16 +17,13 @@ mod drafts;
 mod events;
 mod gallery;
 mod groups;
-mod helpers;
 mod interactive;
 mod labels;
 mod machine;
 mod media;
 mod media_ops;
 mod messages;
-mod notices;
 mod pending_actions;
-mod privacy_exceptions;
 mod profile;
 mod quick_replies;
 mod runtime;
@@ -39,7 +35,6 @@ mod starred;
 mod status;
 mod toasts;
 mod typing;
-mod updates;
 mod video;
 
 use std::cell::RefCell;
@@ -89,7 +84,6 @@ pub use calls::{
     ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallSelection, CallVideoTile,
     CallViewMode, CallsState, IncomingCallPhase, MissedCallsBadge,
 };
-pub use calls_favorites::CallFavoritesDialogState;
 pub use channels::{
     ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,
     ChannelEditorTarget, ChannelFeedPhase, ChannelFollowersDialogState, ChannelJoinDialogState,
@@ -154,15 +148,14 @@ pub use media::{
     LightboxWait, MediaState, PendingVideoDecode, VideoDecodePurpose, VideoDecodeSlot,
     VideoLightboxEvent, VideoLightboxPhase, VideoLightboxState, ViewOnceRequest,
 };
-pub use notices::NoticesState;
 pub use pending_actions::{DestructiveAction, PendingActionsState};
-pub use privacy_exceptions::PrivacyExceptionsDialogState;
 pub use profile::{ProfileEvent, ProfilePanelPhase, ProfileState};
 pub use quick_replies::{
     QuickRepliesState, QuickReplyEditorPhase, QuickReplyEvent, QuickReplyPickerPhase,
 };
 pub use runtime::{
-    ImagePinCache, RuntimeState, WindowEvent, WindowFocus, WindowState, WindowVisibility,
+    ImagePinCache, RuntimeState, UpdateEvent, UpdateState, WindowEvent, WindowFocus, WindowState,
+    WindowVisibility,
 };
 pub use search::{
     ChatSearchPhase, ChatSearchState, DateJumpPhase, GlobalSearchPhase, QuickSwitcherEvent,
@@ -171,8 +164,9 @@ pub use search::{
 pub use selection::{SelectionEvent, SelectionState, message_selectable};
 pub use session::{LinkNotice, PairingPhase, SessionEvent, SessionState};
 pub use settings::{
-    ClearChatMode, DatabaseRecoveryPhase, DatabaseRecoveryUiState, DeleteStarredChoice,
-    SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
+    CallFavoritesDialogState, ClearChatMode, DatabaseRecoveryPhase, DatabaseRecoveryUiState,
+    DeleteStarredChoice, PrivacyExceptionsDialogState, SettingsDrawerPhase, SettingsEvent,
+    SettingsTab, SettingsUiState,
 };
 pub use composer_actions::{
     LocationDialogState, LocationLookupPhase, PendingSchedule, ScheduleSendDialogState,
@@ -190,15 +184,12 @@ pub use media_ops::{
     GLOBAL_MEDIA_PAGE_SIZE, GlobalMediaEvent, GlobalMediaPhase, GlobalMediaState, NavSection,
     StorageConfirmPhase, StorageDialogPhase, StorageEvent, StorageState,
 };
-pub use toasts::{ToastEntry, ToastState};
+pub use toasts::{NoticesState, ToastEntry, ToastState};
 pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};
-pub use updates::{UpdateEvent, UpdateState};
 
 pub(crate) use core::{
     CALL_TIMER_WAKE_KEY, HIGHLIGHT_WAKE_KEY, INLINE_GIF_CACHE_BYTES, INLINE_GIF_CACHE_ENTRIES,
     PINNED_IMAGE_CAPACITY, PREFETCH_CHATS, STATUS_VIEWER_WAKE_KEY, TOAST_WAKE_KEY, VIDEO_WAKE_KEY,
-};
-pub(crate) use helpers::{
     remove_file_async, sort_contacts, upsert_chat_vec, upsert_message_vec,
 };
 pub(crate) use media::is_gif_file;

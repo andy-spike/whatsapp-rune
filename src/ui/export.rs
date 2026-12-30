@@ -45,10 +45,9 @@ fn open_save_dialog(s: &AppUiState, chat: ChatId, include_media: bool, tx: &mut 
     }
     .filter("ZIP archive", &["zip"]);
     tx.save_file(options, move |s: &mut AppUiState, result, _tx| {
-        if s.is_app_lock_locked()
+        if s.is_chat_blocked_by_lock(&chat)
             || !s.export.is_open()
             || s.export.phase.chat() != Some(&chat)
-            || s.is_chat_locked_hidden(&chat)
         {
             return;
         }

@@ -241,7 +241,7 @@ fn save_video_button(chat_id: crate::domain::ChatId, path: &Path, is_gif: bool) 
     let title = if is_gif { "Save GIF" } else { "Save video" };
     let filter_name = if is_gif { "GIF" } else { "Video" };
     glass_text_tx(VIDEO_LB_SAVE_KEY, "Save as…", None, move |s, tx| {
-        if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat_id) {
+        if s.is_chat_blocked_by_lock(&chat_id) {
             return;
         }
         let chat_id = chat_id.clone();
@@ -262,7 +262,7 @@ fn save_video_button(chat_id: crate::domain::ChatId, path: &Path, is_gif: bool) 
             },
         );
         tx.save_file(options, move |s: &mut AppUiState, result, _tx| {
-            if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat_id) {
+            if s.is_chat_blocked_by_lock(&chat_id) {
                 return;
             }
             match result {

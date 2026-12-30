@@ -207,6 +207,10 @@ impl AppUiState {
         self.chat_by_id(chat).is_some_and(|c| c.locked) && !self.locked_chats_accessible()
     }
 
+    pub(crate) fn is_chat_blocked_by_lock(&self, chat: &ChatId) -> bool {
+        self.is_app_lock_locked() || self.is_chat_locked_hidden(chat)
+    }
+
     pub(crate) fn on_messages_loaded(
         &mut self,
         chat: ChatId,

@@ -645,7 +645,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                         options.title = "Choose channel photo".into();
                         let target = change_channel.clone();
                         tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
-                            if s.is_app_lock_locked() || s.is_chat_locked_hidden(&target) {
+                            if s.is_chat_blocked_by_lock(&target) {
                                 return;
                             }
                             if let Ok(Some(path)) = result {

@@ -289,7 +289,7 @@ fn lightbox_footer(
                 }
                 .filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
                 tx.save_file(options, move |s: &mut AppUiState, result, _tx| {
-                    if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat_id) {
+                    if s.is_chat_blocked_by_lock(&chat_id) {
                         return;
                     }
                     match result {

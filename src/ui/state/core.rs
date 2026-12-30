@@ -182,3 +182,36 @@ pub(super) fn sanitize_ui_error(message: String) -> String {
     "Something went wrong. Please try again.".to_owned()
 }
 
+pub(crate) fn remove_file_async(path: PathBuf) {
+    let _ = std::thread::spawn(move || {
+        let _ = std::fs::remove_file(path);
+    });
+}
+
+pub(crate) fn upsert_chat_vec(chats: &mut Vec<ChatSummary>, chat: ChatSummary) {
+    if let Some(existing) = chats.iter_mut().find(|c| c.id == chat.id) {
+        let typing = std::mem::take(&mut existing.typing_users);
+        *existing = chat;
+        if existing.typing_users.is_empty() {
+            existing.typing_users = typing;
+        }
+    } else {
+        chats.push(chat);
+    }
+}
+
+pub(crate) fn upsert_message_vec(messages: &mut Vec<MessageItem>, msg: MessageItem) {
+    if let Some(existing) = messages.iter_mut().find(|m| m.id == msg.id) {
+        *existing = msg;
+    } else {
+        messages.push(msg);
+    }
+}
+
+pub(crate) fn sort_contacts(contacts: &mut [ContactInfo]) {
+    contacts.sort_by_cached_key(|c| {
+        let name = c.display_name();
+        (name.starts_with('+'), name.to_lowercase(), c.id.clone())
+    });
+}
+

@@ -58,10 +58,7 @@ fn handle_files(
     result: FileDialogFilesResult,
     documents: bool,
 ) {
-    if s.is_app_lock_locked()
-        || s.is_chat_locked_hidden(captured_chat)
-        || !s.active_chat_accessible()
-    {
+    if s.is_chat_blocked_by_lock(captured_chat) || !s.active_chat_accessible() {
         return;
     }
     match result {

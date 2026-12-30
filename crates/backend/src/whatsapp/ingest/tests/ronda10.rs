@@ -349,6 +349,7 @@ fn m3_wrapped_ephemeral_and_scheduled_reveal_preserve_expiration() {
         scheduled_at: current + 60,
         raw_proto: proto.encode_to_vec(),
         created_at: current,
+        ephemeral_expiration: 0,
     };
     store.save_incoming_scheduled_envelope(&env).unwrap();
     let revealed = ScheduledMessageRevealed::builder()

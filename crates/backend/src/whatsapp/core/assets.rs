@@ -232,26 +232,64 @@ impl Core {
     }
 
     pub fn reload_settings(&self) -> Result<(), String> {
-        match self.store.load_settings() {
+        let loaded = {
+            let _guard = lock(&self.writes);
+            match self.store.load_settings() {
+                Ok(settings) => {
+                    *lock(&self.settings) = settings.clone();
+                    *lock(&self.settings_load_error) = None;
+                    Ok(settings)
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        match loaded {
             Ok(settings) => {
-                *lock(&self.settings) = settings;
-                *lock(&self.settings_load_error) = None;
-                self.emit(BackendEvent::SettingsLoaded(self.settings()));
+                self.emit(BackendEvent::SettingsLoaded(settings));
                 Ok(())
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error),
         }
     }
 
     pub fn set_settings(&self, settings: AppSettings) {
+        let guard = lock(&self.writes);
         if lock(&self.settings_load_error).is_some() {
+            drop(guard);
             tracing::warn!("ignoring settings save while initial settings failed to load");
             return;
         }
-        if self.checked(self.store.save_settings(&settings)).is_some() {
+        let result = self.store.save_settings(&settings);
+        if result.is_ok() {
             *lock(&self.settings) = settings;
         }
-        self.emit(BackendEvent::SettingsLoaded(self.settings()));
+        let snapshot = self.settings();
+        drop(guard);
+        let _ = self.checked(result);
+        self.emit(BackendEvent::SettingsLoaded(snapshot));
+    }
+
+    pub fn update_settings(&self, mutate: impl FnOnce(&mut AppSettings) -> bool) -> bool {
+        let guard = lock(&self.writes);
+        if lock(&self.settings_load_error).is_some() {
+            drop(guard);
+            tracing::warn!("ignoring settings save while initial settings failed to load");
+            return false;
+        }
+        let mut next = lock(&self.settings).clone();
+        if !mutate(&mut next) {
+            return false;
+        }
+        let result = self.store.save_settings(&next);
+        let saved = result.is_ok();
+        if saved {
+            *lock(&self.settings) = next;
+        }
+        let snapshot = self.settings();
+        drop(guard);
+        let _ = self.checked(result);
+        self.emit(BackendEvent::SettingsLoaded(snapshot));
+        saved
     }
 
     pub fn privacy_settings(&self) -> PrivacySettings {

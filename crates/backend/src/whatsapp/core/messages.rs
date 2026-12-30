@@ -412,6 +412,8 @@ impl Core {
                 {
                     scrubbed.push(id.clone());
                 }
+            } else if should_scrub && message.outgoing {
+                let _ = self.checked(self.store.strip_raw_message_quote(chat, id));
             }
         }
         if !scrubbed.is_empty() {

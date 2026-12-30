@@ -71,6 +71,8 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
             if message.outgoing && message.view_once {
                 view_once_scrubbed =
                     core.checked(core.store.scrub_view_once_media(&chat, &msg_id)) == Some(true);
+            } else if message.outgoing {
+                let _ = core.checked(core.store.strip_raw_message_quote(&chat, &msg_id));
             }
         }
         (
@@ -220,6 +222,8 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
             {
                 core.emit_message(&chat, &target);
                 core.wake_expiry();
+            } else if !target_kept {
+                core.emit_message(&chat, &target);
             }
             let fallback = if target_kept {
                 "Couldn't keep the message. Try again."

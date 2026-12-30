@@ -301,6 +301,7 @@ pub(super) fn save_history_scheduled_if_missing(
             .and_then(normalize_secs)
             .unwrap_or_else(now),
         state: crate::domain::ScheduledState::Scheduled,
+        ephemeral_expiration: 0,
     };
     core.checked(core.store.save_scheduled_message(&scheduled))
         .is_some()
@@ -357,6 +358,54 @@ pub(super) fn apply_existing_history_kept_and_addons(
         }
     }
     Some(())
+}
+
+pub(super) fn prepare_comment(
+    core: &Core,
+    inbound: &InboundMessage,
+    chat: &ChatId,
+    author: &Author,
+    parent: &str,
+    ts: i64,
+) -> Option<CommentItem> {
+    let Content::Message { kind, .. } = convert::classify(&inbound.message) else {
+        return None;
+    };
+    let text = match &kind {
+        MessageKind::Text(body) => body.trim().to_owned(),
+        _ => kind.searchable_text().unwrap_or_else(|| kind.preview()),
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    let comment_id = MessageId::new(inbound.info.id.as_str());
+    if core.checked(core.store.has_expired_message_tombstone(chat, &comment_id)) == Some(true) {
+        return None;
+    }
+    let ephemeral_expiration = Some(ephemeral_expiration_of(&inbound.message))
+        .filter(|&secs| secs > 0)
+        .or(inbound.ephemeral_expiration)
+        .unwrap_or(0);
+    if is_ephemeral_expired(core, ephemeral_expiration, 0, ts) {
+        return None;
+    }
+    let recovered = inbound.info.unavailable_request_id.is_some();
+    if dropped_by_history_cutoff(core, chat, ts, inbound.info.is_offline, recovered) {
+        return None;
+    }
+    let name = sender_name(core, &author.id, author.from_me, inbound.info.push_name.as_str());
+    Some(CommentItem {
+        id: comment_id,
+        chat_id: chat.clone(),
+        parent_message_id: MessageId::new(parent),
+        sender_id: UserId::new(author.id.as_str()),
+        sender_name: name,
+        outgoing: author.from_me,
+        timestamp: ts,
+        text,
+        ephemeral_expiration,
+        ephemeral_start: if ephemeral_expiration > 0 { ts } else { 0 },
+    })
 }
 
 pub(super) fn apply_history_event_responses(

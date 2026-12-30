@@ -353,6 +353,10 @@ pub(super) fn scheduled_envelope(
         scheduled_at,
         raw_proto: inbound.message.encode_to_vec(),
         created_at: now(),
+        ephemeral_expiration: inbound
+            .ephemeral_expiration
+            .filter(|&exp| exp > 0)
+            .unwrap_or_else(|| ephemeral_expiration_of(&inbound.message)),
     };
     let _ = core.checked(core.store.save_incoming_scheduled_envelope(&env));
     None
@@ -465,7 +469,12 @@ pub fn scheduled_revealed(
         timestamp: whatsapp_rust::time::from_secs_or_now(if ts > 0 { ts } else { now() }),
         ..MessageInfo::default()
     };
-    let envelope_expiration = ephemeral_expiration_of(&proto);
+    let proto_expiration = ephemeral_expiration_of(&proto);
+    let envelope_expiration = if proto_expiration > 0 {
+        proto_expiration
+    } else {
+        env.ephemeral_expiration
+    };
     let inbound = InboundMessage::builder()
         .message(Arc::new(opened))
         .info(Arc::new(info))

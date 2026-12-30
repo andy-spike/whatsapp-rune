@@ -732,32 +732,12 @@ pub(super) fn ingest_comment_at(
 ) {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
-    let Content::Message { kind, .. } = convert::classify(&inbound.message) else {
+    let Some(comment) = prepare_comment(core, inbound, chat, author, parent, ts) else {
         return;
     };
-    let text = match &kind {
-        MessageKind::Text(body) => body.trim().to_owned(),
-        _ => kind.searchable_text().unwrap_or_else(|| kind.preview()),
-    };
-    if text.trim().is_empty() {
-        return;
-    }
-    let parent_message_id = MessageId::new(parent);
-    let comment_id = MessageId::new(inbound.info.id.as_str());
-    let name = sender_name(core, &author.id, author.from_me, inbound.info.push_name.as_str());
-    let ephemeral_expiration = ephemeral_expiration_of(&inbound.message);
-    let comment = CommentItem {
-        id: comment_id.clone(),
-        chat_id: chat.clone(),
-        parent_message_id: parent_message_id.clone(),
-        sender_id: UserId::new(author.id.as_str()),
-        sender_name: name,
-        outgoing: author.from_me,
-        timestamp: ts,
-        text,
-        ephemeral_expiration,
-        ephemeral_start: if ephemeral_expiration > 0 { ts } else { 0 },
-    };
+    let comment_id = comment.id.clone();
+    let parent_message_id = comment.parent_message_id.clone();
+    let ephemeral_expiration = comment.ephemeral_expiration;
     let saved = {
         let _guard = super::core::lock(&core.writes);
         if core.is_fenced(epoch) {

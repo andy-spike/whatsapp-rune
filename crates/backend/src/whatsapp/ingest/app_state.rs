@@ -479,19 +479,19 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
             }
         }
         Event::DisableLinkPreviewsUpdate(update) => {
-            let mut settings = core.settings();
-            if settings.disable_link_previews != update.previews_disabled {
+            core.update_settings(|settings| {
+                let changed = settings.disable_link_previews != update.previews_disabled;
                 settings.disable_link_previews = update.previews_disabled;
-                core.set_settings(settings);
-            }
+                changed
+            });
         }
         Event::UnarchiveChatsSettingUpdate(update) => {
             let keep_archived = !update.unarchive_chats;
-            let mut settings = core.settings();
-            if settings.keep_chats_archived != keep_archived {
+            core.update_settings(|settings| {
+                let changed = settings.keep_chats_archived != keep_archived;
                 settings.keep_chats_archived = keep_archived;
-                core.set_settings(settings);
-            }
+                changed
+            });
         }
         Event::FavoriteStickerUpdate(update) => {
             let favorite = update.action.is_favorite.unwrap_or(false);

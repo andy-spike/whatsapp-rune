@@ -459,13 +459,13 @@ fn neon_h5_cross_chat_quotes_do_not_hydrate_locked_or_direct_chats() {
     assert!(!q_locked.from_me);
 
     let q_locked_del = ingest::quoted(&core, &viewer_chat, &quote_msg("hi", "L-DEL", Some(ANA), Some(ANA), "wire fallback")).unwrap();
-    assert_eq!(q_locked_del.preview, "This message was deleted");
+    assert_eq!(q_locked_del.preview, "Message from a locked chat");
     assert_eq!(q_locked_del.thumbnail_path, None);
     assert_eq!(q_locked_del.sender_name, "");
     assert!(!q_locked_del.from_me);
 
     let q_locked_vo = ingest::quoted(&core, &viewer_chat, &quote_msg("hi", "L-VO", Some(ANA), Some(ANA), "vo secret")).unwrap();
-    assert_eq!(q_locked_vo.preview, "Photo");
+    assert_eq!(q_locked_vo.preview, "Message from a locked chat");
     assert_eq!(q_locked_vo.thumbnail_path, None);
     assert_eq!(q_locked_vo.sender_name, "");
     assert!(!q_locked_vo.from_me);

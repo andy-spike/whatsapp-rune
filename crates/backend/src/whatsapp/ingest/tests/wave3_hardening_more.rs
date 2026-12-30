@@ -145,6 +145,7 @@ fn scheduled_envelopes_reveals_and_pending_mutations_are_non_destructive_on_fail
             scheduled_at: 200,
             raw_proto: sealed_msg.encode_to_vec(),
             created_at: 100,
+            ephemeral_expiration: 0,
         })
         .unwrap();
     ingest::handle(

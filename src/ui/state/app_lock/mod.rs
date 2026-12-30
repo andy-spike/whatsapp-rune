@@ -476,6 +476,7 @@ impl AppUiState {
             self.app_lock.state,
             AppLockState::Locked | AppLockState::LoggingOut | AppLockState::LoggingOutFromLocked
         ) {
+            self.typing_stop();
             changed |= self.cancel_voice_recording(false);
             self.stop_audio_playback();
             self.close_lightbox();

@@ -129,7 +129,9 @@ impl AppUiState {
                 self.communities.members_dialog.close();
                 self.communities.confirm_remove_member.close();
                 self.channels.channel_join_dialog.close();
-                self.select_chat(chat_id);
+                if !self.is_app_lock_locked() {
+                    self.select_chat(chat_id);
+                }
                 true
             }
             BackendEvent::MessagesLoaded {

@@ -1,4 +1,4 @@
-use crate::domain::{ChatId, MessageId};
+use crate::domain::{ChatId, Mention, MessageId};
 use crate::storage::Result;
 
 pub trait ChatStoreExtras: Send + Sync {
@@ -9,6 +9,33 @@ pub trait ChatStoreExtras: Send + Sync {
 
     fn has_deleted_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let _ = (chat, id);
+        Ok(false)
+    }
+
+    fn has_expired_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let _ = (chat, id);
+        Ok(false)
+    }
+
+    fn set_message_ephemeral_expiration(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        expiration: u32,
+    ) -> Result<bool> {
+        let _ = (chat, id, expiration);
+        Ok(false)
+    }
+
+    fn update_body_and_mentions_at(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        new_body: &str,
+        mentions: &[Mention],
+        edited_at: i64,
+    ) -> Result<bool> {
+        let _ = (chat, id, new_body, mentions, edited_at);
         Ok(false)
     }
 

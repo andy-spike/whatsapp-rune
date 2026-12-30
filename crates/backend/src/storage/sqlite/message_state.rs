@@ -425,6 +425,7 @@ pub(super) fn list_chat_gallery(
             if out.len() >= limit {
                 attach_reactions(&conn, &mut out)?;
                 super::labels::attach_message_labels(&conn, &mut out)?;
+                super::message_query::hide_expired_quotes(&conn, &mut out, now)?;
                 return Ok(out);
             }
         }
@@ -434,6 +435,7 @@ pub(super) fn list_chat_gallery(
     }
     attach_reactions(&conn, &mut out)?;
     super::labels::attach_message_labels(&conn, &mut out)?;
+    super::message_query::hide_expired_quotes(&conn, &mut out, now)?;
     Ok(out)
 }
 

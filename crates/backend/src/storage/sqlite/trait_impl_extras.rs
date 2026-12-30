@@ -1,4 +1,4 @@
-use crate::domain::{ChatId, MessageId};
+use crate::domain::{ChatId, Mention, MessageId};
 use crate::storage::{ChatStoreExtras, Result};
 
 use super::SqliteChatStore;
@@ -10,6 +10,30 @@ impl ChatStoreExtras for SqliteChatStore {
 
     fn has_deleted_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         super::messages::wipe_cutoffs::is_message_deleted_tombstone(self, chat, id)
+    }
+
+    fn has_expired_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        super::expiry::has_expired_message_tombstone(self, chat, id)
+    }
+
+    fn set_message_ephemeral_expiration(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        expiration: u32,
+    ) -> Result<bool> {
+        super::messages::set_message_ephemeral_expiration(self, chat, id, expiration)
+    }
+
+    fn update_body_and_mentions_at(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        new_body: &str,
+        mentions: &[Mention],
+        edited_at: i64,
+    ) -> Result<bool> {
+        super::messages::update_body_and_mentions_at(self, chat, id, new_body, mentions, edited_at)
     }
 
     fn scrub_view_once_media_collecting_quotes(

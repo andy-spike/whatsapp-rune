@@ -61,6 +61,7 @@ pub(super) fn stream_export_messages(
                     }
                 }
             }
+            super::message_query::hide_expired_quotes(&conn, &mut page, now)?;
             page
         };
         if page.is_empty() {

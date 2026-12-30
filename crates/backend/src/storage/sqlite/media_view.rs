@@ -101,7 +101,7 @@ fn query_page(
     };
     let sql = global_media_query_sql(now, filter, sort, cursor.is_some(), limit_placeholder);
     let conn = store.read_conn();
-    match (sort, cursor) {
+    let mut rows = match (sort, cursor) {
         (MediaViewSort::Newest | MediaViewSort::Oldest, None) => query_rows(
             &conn,
             &sql,
@@ -141,7 +141,9 @@ fn query_page(
             ],
             message_from_row,
         ),
-    }
+    }?;
+    super::message_query::hide_expired_quotes(&conn, &mut rows, now)?;
+    Ok(rows)
 }
 
 pub(super) fn list_global_media(

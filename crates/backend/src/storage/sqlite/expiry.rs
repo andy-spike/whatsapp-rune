@@ -210,23 +210,49 @@ pub(super) fn prune_expired_message_tombstones(
         .execute([cutoff])?)
 }
 
+pub(super) fn has_expired_message_tombstone(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
+    let found: bool = store
+        .read_conn()
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM expired_message_tombstones
+             WHERE chat_id = ?1 AND message_id = ?2)",
+        )?
+        .query_row([&chat.0, &id.0], |row| row.get(0))?;
+    Ok(found)
+}
+
+pub(super) fn is_message_expired_conn(
+    conn: &Connection,
+    chat: &ChatId,
+    id: &MessageId,
+    now: i64,
+) -> Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM messages
+         WHERE chat_id = ?1 AND id = ?2
+           AND ephemeral_expiration > 0 AND kept = 0
+           AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) > 0
+           AND ((CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration) <= ?3
+           AND kind_json NOT LIKE '{\"System\"%'
+           AND kind_json NOT LIKE '{\"Call\"%')
+         OR EXISTS(SELECT 1 FROM expired_message_tombstones
+         WHERE chat_id = ?1 AND message_id = ?2)";
+    let found: bool = conn
+        .prepare_cached(sql)?
+        .query_row(params![&chat.0, &id.0, now], |row| row.get(0))?;
+    Ok(found)
+}
+
 pub(super) fn is_message_expired(
     store: &SqliteChatStore,
     chat: &ChatId,
     id: &MessageId,
     now: i64,
 ) -> Result<bool> {
-    let filter = not_expired_sql("", now);
-    let sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM messages
-         WHERE chat_id = ?1 AND id = ?2 AND NOT ({filter}))
-         OR EXISTS(SELECT 1 FROM expired_message_tombstones
-         WHERE chat_id = ?1 AND message_id = ?2)"
-    );
-    let found: bool = store
-        .read_conn()
-        .query_row(&sql, params![chat.0, id.0], |row| row.get(0))?;
-    Ok(found)
+    is_message_expired_conn(&store.read_conn(), chat, id, now)
 }
 
 pub(super) fn refresh_chat_previews(

@@ -217,6 +217,60 @@ pub(super) fn read_message(
     Ok(query_messages(conn, &sql, [&chat.0, &id.0])?.pop())
 }
 
+const DISAPPEARING_QUOTE_STUB: &str = "Disappearing message";
+
+fn is_redacted_disappearing_quote(quote: &crate::domain::QuotedMessage) -> bool {
+    quote.preview == DISAPPEARING_QUOTE_STUB && quote.thumbnail_path.is_none()
+}
+
+pub(super) fn is_quote_target_expired(
+    conn: &Connection,
+    target_chat: &ChatId,
+    target_id: &MessageId,
+    now: i64,
+) -> Result<bool> {
+    super::expiry::is_message_expired_conn(conn, target_chat, target_id, now)
+}
+
+pub(super) fn hide_expired_quotes(
+    conn: &Connection,
+    messages: &mut [MessageItem],
+    now: i64,
+) -> Result<()> {
+    for message in messages.iter_mut() {
+        let Some(quote) = message.reply_to.as_ref() else {
+            continue;
+        };
+        if is_redacted_disappearing_quote(quote) {
+            continue;
+        }
+        let target_chat = quote.remote_jid.as_ref().unwrap_or(&message.chat_id);
+        if is_quote_target_expired(conn, target_chat, &quote.message_id, now)? {
+            message.reply_to = None;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn hide_expired_draft_quote(
+    conn: &Connection,
+    chat_id: &ChatId,
+    draft: &mut crate::domain::ChatDraft,
+    now: i64,
+) -> Result<()> {
+    let Some(quote) = draft.reply.as_ref() else {
+        return Ok(());
+    };
+    if is_redacted_disappearing_quote(quote) {
+        return Ok(());
+    }
+    let target_chat = quote.remote_jid.as_ref().unwrap_or(chat_id);
+    if is_quote_target_expired(conn, target_chat, &quote.message_id, now)? {
+        draft.reply = None;
+    }
+    Ok(())
+}
+
 pub(super) fn read_message_at(
     conn: &Connection,
     now: i64,
@@ -228,7 +282,9 @@ pub(super) fn read_message_at(
         "SELECT {MESSAGE_COLUMNS} FROM messages
          WHERE chat_id = ?1 AND id = ?2 AND {filter}"
     );
-    Ok(query_messages(conn, &sql, [&chat.0, &id.0])?.pop())
+    let mut messages = query_messages(conn, &sql, [&chat.0, &id.0])?;
+    hide_expired_quotes(conn, &mut messages, now)?;
+    Ok(messages.pop())
 }
 
 pub(super) fn older_than(
@@ -264,6 +320,7 @@ pub(super) fn older_than(
             params![chat.0, sql_limit(limit)],
         )?,
     };
+    hide_expired_quotes(conn, &mut page, now)?;
     page.reverse();
     Ok(page)
 }

@@ -773,12 +773,21 @@ pub fn restore_backup(db: &Path, backup_path: &Path, now: i64) -> Result<()> {
     } else {
         None
     };
+    let mut moved_sidecars = Vec::new();
     for suffix in ["-wal", "-shm", "-journal"] {
-        let _ = remove(&with_suffix(db, suffix));
+        let src = with_suffix(db, suffix);
+        if let Some(corrupt) = &moved_aside {
+            match fs::rename(&src, with_suffix(corrupt, suffix)) {
+                Ok(()) => moved_sidecars.push(suffix),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => { let _ = remove(&src); }
+            }
+        } else { let _ = remove(&src); }
     }
     if let Err(error) = fs::rename(&staging, db) {
         if let Some(corrupt) = moved_aside {
             let _ = fs::rename(&corrupt, db);
+            for suffix in moved_sidecars { let _ = fs::rename(with_suffix(&corrupt, suffix), with_suffix(db, suffix)); }
         }
         cleanup_staging(&staging);
         return Err(error.into());

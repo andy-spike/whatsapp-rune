@@ -619,31 +619,7 @@ impl MemStore {
         body: &str,
         edited_at: i64,
     ) -> Result<bool> {
-        let key = (chat.clone(), id.clone());
-        let mut data = self.data();
-        if !data.messages.contains_key(&key) {
-            return Ok(false);
-        }
-        if edited_at > 0 && data.edited_at.get(&key).is_some_and(|cur| *cur > edited_at) {
-            return Ok(false);
-        }
-        if let Some(msg) = data.messages.get_mut(&key) {
-            match &mut msg.kind {
-                MessageKind::Text(text) => body.clone_into(text),
-                MessageKind::Image { caption, .. }
-                | MessageKind::Video { caption, .. }
-                | MessageKind::Document { caption, .. } => {
-                    *caption = (!body.is_empty()).then(|| body.to_owned());
-                }
-                _ => return Ok(true),
-            }
-            msg.edited = true;
-        }
-        if edited_at > 0 {
-            let slot = data.edited_at.entry(key).or_insert(0);
-            *slot = (*slot).max(edited_at);
-        }
-        Ok(true)
+        self.update_body_and_mentions_at_impl(chat, id, body, None, edited_at)
     }
     pub(crate) fn get_message_edited_at_impl(
         &self,

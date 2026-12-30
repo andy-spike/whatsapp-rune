@@ -6,8 +6,9 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use super::chats::write_chat;
 use super::expiry::not_expired_sql;
 use super::message_query::{
-    attach_reactions, hydrate_ephemeral_start, mark_deleted_in_tx, message_from_row, older_than,
-    query_messages_timeline, read_message_at, update_message_timestamp_in_tx,
+    attach_reactions, hide_expired_quotes, hydrate_ephemeral_start, mark_deleted_in_tx,
+    message_from_row, older_than, query_messages_timeline, read_message_at,
+    update_message_timestamp_in_tx,
 };
 use super::message_write::{
     WriteMode, apply_body_edit, reindex, take_media_columns, write_message, write_message_as,
@@ -15,7 +16,9 @@ use super::message_write::{
 use super::receipts::update_receipt_in_tx;
 use super::schema::MESSAGE_COLUMNS;
 use super::sql::{path_text, query_rows, sql_limit, to_json};
-use crate::domain::{ChatId, ChatSummary, MessageCursor, MessageId, MessageItem, MessageKind};
+use crate::domain::{
+    ChatId, ChatSummary, Mention, MessageCursor, MessageId, MessageItem, MessageKind,
+};
 use crate::storage::{HistoryExistingUpdate, Result};
 
 pub(super) fn sanitize_kind_for_storage(kind: &MessageKind) -> std::borrow::Cow<'_, MessageKind> {
@@ -171,6 +174,7 @@ pub(super) fn list_messages_around(
             sql_limit(limit - 1)
         ],
     )?;
+    hide_expired_quotes(&conn, &mut newer, now)?;
     let half = (limit - 1) / 2;
     let take_older = older.len().min(half.max(limit - 1 - newer.len()));
     newer.truncate(limit - 1 - take_older);
@@ -221,6 +225,7 @@ pub(super) fn get_messages_by_ids(
         hydrate_ephemeral_start(&conn, &mut messages)?;
         attach_reactions(&conn, &mut messages)?;
         super::labels::attach_message_labels(&conn, &mut messages)?;
+        hide_expired_quotes(&conn, &mut messages, now)?;
         for message in messages {
             out.insert(message.id.clone(), message);
         }
@@ -557,6 +562,28 @@ pub(super) fn update_body_at(
     body: &str,
     edited_at: i64,
 ) -> Result<bool> {
+    update_body_inner(store, chat, id, body, None, edited_at)
+}
+
+pub(super) fn update_body_and_mentions_at(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    body: &str,
+    mentions: &[Mention],
+    edited_at: i64,
+) -> Result<bool> {
+    update_body_inner(store, chat, id, body, Some(mentions), edited_at)
+}
+
+fn update_body_inner(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    body: &str,
+    mentions: Option<&[Mention]>,
+    edited_at: i64,
+) -> Result<bool> {
     store.with_tx(|tx| {
         let stored: Option<(i64, String, bool, bool, i64)> = tx
             .prepare_cached(
@@ -586,19 +613,35 @@ pub(super) fn update_body_at(
         if !apply_body_edit(&mut kind, body) {
             return Ok(true);
         }
-        let updated = if edited_at > 0 {
-            tx.execute(
+        let updated = match mentions {
+            Some(mentions) => {
+                let mentions_json = (!mentions.is_empty()).then(|| to_json(&mentions)).transpose()?;
+                if edited_at > 0 {
+                    tx.execute(
+                        "UPDATE messages SET kind_json = ?2, edited = 1,
+                             edited_at = MAX(edited_at, ?3), mentions_json = ?4
+                         WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
+                        params![row_id, to_json(&kind)?, edited_at, mentions_json],
+                    )?
+                } else {
+                    tx.execute(
+                        "UPDATE messages SET kind_json = ?2, edited = 1, mentions_json = ?3
+                         WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
+                        params![row_id, to_json(&kind)?, mentions_json],
+                    )?
+                }
+            }
+            None if edited_at > 0 => tx.execute(
                 "UPDATE messages SET kind_json = ?2, edited = 1,
                      edited_at = MAX(edited_at, ?3)
                  WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
                 params![row_id, to_json(&kind)?, edited_at],
-            )?
-        } else {
-            tx.execute(
+            )?,
+            None => tx.execute(
                 "UPDATE messages SET kind_json = ?2, edited = 1
                  WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
                 params![row_id, to_json(&kind)?],
-            )?
+            )?,
         };
         if updated == 0 {
             return Ok(false);
@@ -606,6 +649,22 @@ pub(super) fn update_body_at(
         reindex(tx, row_id, chat, id, &kind, deleted, view_once)?;
         Ok(true)
     })
+}
+
+pub(super) fn set_message_ephemeral_expiration(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    expiration: u32,
+) -> Result<bool> {
+    let changed = store
+        .conn()
+        .prepare_cached(
+            "UPDATE messages SET ephemeral_expiration = ?3
+             WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND ephemeral_expiration != ?3",
+        )?
+        .execute(params![&chat.0, &id.0, expiration])?;
+    Ok(changed > 0)
 }
 
 pub(super) fn restore_message_body(
@@ -725,3 +784,5 @@ mod tests_ronda12;
 mod tests_ronda13;
 #[cfg(test)]
 mod tests_ronda14;
+#[cfg(test)]
+mod tests_ronda15;

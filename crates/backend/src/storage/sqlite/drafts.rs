@@ -39,6 +39,7 @@ pub(super) fn delete_draft(store: &SqliteChatStore, chat: &ChatId) -> Result<boo
 
 pub(super) fn get_draft(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<ChatDraft>> {
     let conn = store.read_conn();
+    let now = store.query_now();
     let stored: Option<(String, Option<String>, Option<String>, i64)> = conn
         .prepare_cached(
             "SELECT text, reply_json, mentions_json, updated_at FROM drafts WHERE chat_id = ?1",
@@ -50,7 +51,7 @@ pub(super) fn get_draft(store: &SqliteChatStore, chat: &ChatId) -> Result<Option
     let Some((text, reply_json, mentions_json, updated_at)) = stored else {
         return Ok(None);
     };
-    Ok(Some(ChatDraft {
+    let mut draft = ChatDraft {
         text,
         reply: reply_json.as_deref().map(serde_json::from_str).transpose()?,
         mentions: mentions_json
@@ -59,11 +60,14 @@ pub(super) fn get_draft(store: &SqliteChatStore, chat: &ChatId) -> Result<Option
             .transpose()?
             .unwrap_or_default(),
         updated_at,
-    }))
+    };
+    super::message_query::hide_expired_draft_quote(&conn, chat, &mut draft, now)?;
+    Ok(Some(draft))
 }
 
 pub(super) fn list_drafts(store: &SqliteChatStore) -> Result<Vec<DraftEntry>> {
     let conn = store.read_conn();
+    let now = store.query_now();
     let mut stmt = conn.prepare_cached(
         "SELECT chat_id, text, reply_json, mentions_json, updated_at
          FROM drafts ORDER BY updated_at DESC, chat_id ASC",
@@ -80,7 +84,8 @@ pub(super) fn list_drafts(store: &SqliteChatStore) -> Result<Vec<DraftEntry>> {
     let mut out = Vec::new();
     for row in rows {
         let (chat_id, text, reply_json, mentions_json, updated_at) = row?;
-        let draft = ChatDraft {
+        let chat_id = ChatId::new(chat_id);
+        let mut draft = ChatDraft {
             text,
             reply: reply_json.as_deref().map(serde_json::from_str).transpose()?,
             mentions: mentions_json
@@ -90,11 +95,9 @@ pub(super) fn list_drafts(store: &SqliteChatStore) -> Result<Vec<DraftEntry>> {
                 .unwrap_or_default(),
             updated_at,
         };
+        super::message_query::hide_expired_draft_quote(&conn, &chat_id, &mut draft, now)?;
         if !draft.is_empty() {
-            out.push(DraftEntry {
-                chat_id: ChatId::new(chat_id),
-                draft,
-            });
+            out.push(DraftEntry { chat_id, draft });
         }
     }
     Ok(out)

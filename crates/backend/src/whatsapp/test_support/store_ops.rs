@@ -21,7 +21,11 @@ impl MemStore {
         into: &ChatId,
     ) -> Result<Option<(ChatSummary, bool)>> {
         let mut data = self.data();
+        if from != into {
+            super::store_data::merge_drafts_in_mem(&mut data, from, into);
+        }
         let Some(old) = data.chats.remove(from) else {
+            super::store_data::remap_remote_quotes_in_mem(&mut data, from, into);
             return Ok(None);
         };
         for (_, mutation) in &mut data.pending_mutations {
@@ -210,6 +214,7 @@ impl MemStore {
         let mut merged = merged;
         merged.label_ids = data.chat_labels.get(into).cloned().unwrap_or_default();
         data.chats.insert(into.clone(), merged.clone());
+        super::store_data::remap_remote_quotes_in_mem(&mut data, from, into);
         Ok(Some((merged, moved_any)))
     }
 
@@ -240,8 +245,9 @@ impl MemStore {
         id: &MessageId,
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
-        let mut list: Vec<MessageItem> = self
-            .data()
+        let now = self.effective_now_impl();
+        let data = self.data();
+        let mut list: Vec<MessageItem> = data
             .messages
             .values()
             .filter(|m| &m.chat_id == chat)
@@ -259,7 +265,11 @@ impl MemStore {
         let take_older = pos.min(half.max((limit - 1).saturating_sub(newer_avail)));
         let start = pos - take_older;
         let end = (start + limit).min(list.len());
-        Ok(list[start..end].to_vec())
+        let mut page = list[start..end].to_vec();
+        for msg in &mut page {
+            super::store_data::hide_expired_quote_in_mem(&data, msg, now);
+        }
+        Ok(page)
     }
 
     pub(crate) fn record_message_receipt_impl(
@@ -361,6 +371,7 @@ impl MemStore {
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
+        let now = self.effective_now_impl();
         let data = self.data();
         let mut list: Vec<MessageItem> = data
             .messages
@@ -377,6 +388,9 @@ impl MemStore {
             .collect();
         list.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
         list.truncate(limit);
+        for msg in &mut list {
+            super::store_data::hide_expired_quote_in_mem(&data, msg, now);
+        }
         Ok(list)
     }
 
@@ -388,8 +402,9 @@ impl MemStore {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut list: Vec<MessageItem> = self
-            .data()
+        let now = self.effective_now_impl();
+        let data = self.data();
+        let mut list: Vec<MessageItem> = data
             .messages
             .values()
             .filter(|m| &m.chat_id == chat && !m.deleted)
@@ -406,6 +421,9 @@ impl MemStore {
             .collect();
         list.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
         list.truncate(limit);
+        for msg in &mut list {
+            super::store_data::hide_expired_quote_in_mem(&data, msg, now);
+        }
         Ok(list)
     }
 

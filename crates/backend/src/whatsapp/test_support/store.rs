@@ -238,12 +238,17 @@ impl ChatStore for MemStore {
         Ok(())
     }
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> { messages.iter().try_for_each(|m| self.upsert_message(m)) }
+    fn save_draft(&self, chat: &ChatId, draft: &ChatDraft) -> Result<()> { self.data().drafts.insert(chat.clone(), draft.clone()); Ok(()) }
+    fn delete_draft(&self, chat: &ChatId) -> Result<bool> { Ok(self.data().drafts.remove(chat).is_some()) }
+    fn get_draft(&self, chat: &ChatId) -> Result<Option<ChatDraft>> { self.get_draft_impl(chat) }
+    fn list_drafts(&self) -> Result<Vec<DraftEntry>> { self.list_drafts_impl() }
     fn list_messages(
         &self,
         chat: &ChatId,
         before: Option<&MessageCursor>,
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
+        let now = self.effective_now_impl();
         let data = self.data();
         let mut list: Vec<_> = data
             .messages
@@ -253,6 +258,7 @@ impl ChatStore for MemStore {
             .collect();
         for msg in &mut list {
             Self::attach_message_labels_mem(&data, msg);
+            super::store_data::hide_expired_quote_in_mem(&data, msg, now);
         }
         list.sort_by_key(MessageItem::cursor);
         list.drain(..list.len().saturating_sub(limit));
@@ -267,9 +273,11 @@ impl ChatStore for MemStore {
         self.list_messages_around_impl(chat, id, limit)
     }
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
+        let now = self.effective_now_impl();
         let data = self.data();
         Ok(data.messages.get(&(chat.clone(), id.clone())).cloned().map(|mut msg| {
             Self::attach_message_labels_mem(&data, &mut msg);
+            super::store_data::hide_expired_quote_in_mem(&data, &mut msg, now);
             msg
         }))
     }
@@ -759,6 +767,12 @@ impl ChatStore for MemStore {
 impl ChatStoreExtras for MemStore {
     fn delete_expired_community_comments(&self, now: i64) -> Result<Vec<(ChatId, MessageId)>> { Ok(super::store_data::delete_expired_comments_in_mem(&mut self.data(), now)) }
     fn has_deleted_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { Ok(self.data().deleted_tombstones.contains_key(&(chat.clone(), id.clone()))) }
+    fn has_expired_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { Ok(self.data().expired_tombstones.contains_key(&(chat.clone(), id.clone()))) }
+    fn set_message_ephemeral_expiration(&self, chat: &ChatId, id: &MessageId, exp: u32) -> Result<bool> {
+        let mut d = self.data();
+        Ok(d.messages.get_mut(&(chat.clone(), id.clone())).is_some_and(|m| if m.deleted || m.ephemeral_expiration == exp { false } else { m.ephemeral_expiration = exp; true }))
+    }
+    fn update_body_and_mentions_at(&self, c: &ChatId, id: &MessageId, b: &str, m: &[Mention], at: i64) -> Result<bool> { self.update_body_and_mentions_at_impl(c, id, b, Some(m), at) }
     fn scrub_view_once_media_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
         if !self.mark_view_once_opened_impl(chat, id)? { return Ok((false, Vec::new())); }
         let mut data = self.data();

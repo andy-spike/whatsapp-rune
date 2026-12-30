@@ -171,9 +171,11 @@ pub(super) fn list_starred_messages(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let filter = not_expired_sql("", store.query_now());
-    query_messages(
-        &store.read_conn(),
+    let now = store.query_now();
+    let filter = not_expired_sql("", now);
+    let conn = store.read_conn();
+    let mut messages = query_messages(
+        &conn,
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE starred = 1 AND deleted = 0 AND view_once = 0 AND (?1 IS NULL OR chat_id = ?1)
@@ -183,7 +185,9 @@ pub(super) fn list_starred_messages(
              ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
         ),
         params![chat.map(ChatId::as_str), sql_limit(limit)],
-    )
+    )?;
+    super::message_query::hide_expired_quotes(&conn, &mut messages, now)?;
+    Ok(messages)
 }
 
 pub(super) fn list_labeled_messages(
@@ -194,9 +198,11 @@ pub(super) fn list_labeled_messages(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let filter = not_expired_sql("", store.query_now());
-    query_messages(
-        &store.read_conn(),
+    let now = store.query_now();
+    let filter = not_expired_sql("", now);
+    let conn = store.read_conn();
+    let mut messages = query_messages(
+        &conn,
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE deleted = 0 AND view_once = 0 AND {filter}
@@ -212,7 +218,9 @@ pub(super) fn list_labeled_messages(
              ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
         ),
         params![label_id, sql_limit(limit)],
-    )
+    )?;
+    super::message_query::hide_expired_quotes(&conn, &mut messages, now)?;
+    Ok(messages)
 }
 
 pub(super) fn plain_snippet(kind: &MessageKind) -> String {

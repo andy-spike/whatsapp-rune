@@ -40,6 +40,8 @@ pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(St
              OR EXISTS(SELECT 1 FROM chat_history_cutoffs WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM expired_message_tombstones WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM messages WHERE reply_json IS NOT NULL AND json_extract(reply_json, '$.remote_jid') = l.lid)
+             OR EXISTS(SELECT 1 FROM drafts WHERE reply_json IS NOT NULL AND json_extract(reply_json, '$.remote_jid') = l.lid)
              OR EXISTS(SELECT 1 FROM community_comments WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM contact_disappearing_defaults WHERE user_id = l.lid)
              OR EXISTS(SELECT 1 FROM offline_queue WHERE chat_id = l.lid)
@@ -323,6 +325,7 @@ pub(super) fn merge_aux_tables(
         )?;
     }
     super::drafts::merge_drafts(tx, from, into)?;
+    remap_remote_quotes_in_tx(tx, from, into)?;
     let source_theme: Option<(String, i64)> = tx
         .prepare_cached("SELECT theme_json, updated_ms FROM chat_themes WHERE chat_id = ?1")?
         .query_row([&from.0], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -503,4 +506,51 @@ pub(super) fn merge_aux_tables(
         gained_labels: inserted_labels > 0,
         deferred_from,
     })
+}
+
+fn remap_remote_quotes_in_tx(tx: &Transaction<'_>, from: &ChatId, into: &ChatId) -> Result<()> {
+    if from == into {
+        return Ok(());
+    }
+    let message_rows: Vec<(i64, String, String)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT row_id, chat_id, reply_json FROM messages
+             WHERE reply_json IS NOT NULL AND json_extract(reply_json, '$.remote_jid') = ?1",
+        )?;
+        let mapped = stmt.query_map([&from.0], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    if !message_rows.is_empty() {
+        let mut update = tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
+        for (row_id, row_chat_id, reply_json) in message_rows {
+            let Ok(mut quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json)
+            else {
+                continue;
+            };
+            quote.remote_jid = (row_chat_id != into.0).then(|| into.clone());
+            update.execute(params![row_id, to_json(&quote)?])?;
+        }
+    }
+    let draft_rows: Vec<(String, String)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT chat_id, reply_json FROM drafts
+             WHERE reply_json IS NOT NULL AND json_extract(reply_json, '$.remote_jid') = ?1",
+        )?;
+        let mapped = stmt.query_map([&from.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    if !draft_rows.is_empty() {
+        let mut update = tx.prepare_cached("UPDATE drafts SET reply_json = ?2 WHERE chat_id = ?1")?;
+        for (draft_chat_id, reply_json) in draft_rows {
+            let Ok(mut quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json)
+            else {
+                continue;
+            };
+            quote.remote_jid = (draft_chat_id != into.0).then(|| into.clone());
+            update.execute(params![draft_chat_id, to_json(&quote)?])?;
+        }
+    }
+    Ok(())
 }

@@ -166,6 +166,7 @@ pub(super) async fn start_session(
     }
     core.reset_linking();
 
+    tracing::info!("starting WhatsApp connection");
     let (stop, stop_rx) = oneshot::channel();
     let session_epoch = core.wipe_epoch();
     let pump = tokio::spawn(pump(

@@ -21,50 +21,56 @@ pub(super) fn clear_last_message(chat: &mut ChatSummary) {
     chat.last_receipt = None;
 }
 
+const UNMERGED_LID_PAIRS: &str = "SELECT l.lid, l.pn
+FROM lid_pn_map l
+WHERE l.lid != '' AND l.pn != '' AND (
+    EXISTS(SELECT 1 FROM chats WHERE id = l.lid)
+    OR EXISTS(SELECT 1 FROM messages WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM messages WHERE sender_id = l.lid)
+    OR EXISTS(SELECT 1 FROM message_reactions WHERE sender_id = l.lid)
+    OR EXISTS(SELECT 1 FROM message_receipts WHERE user_id = l.lid)
+    OR EXISTS(SELECT 1 FROM contacts WHERE id = l.lid)
+    OR EXISTS(SELECT 1 FROM chat_labels WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM favorite_chats WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM deferred_chat_flags WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM drafts WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM chat_themes WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM scheduled_messages WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM pending_mutations WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM message_secrets WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM incoming_scheduled_envelopes WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM pending_scheduled_reveals WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM pending_read_receipts WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM pending_unread_marks WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM chat_history_cutoffs WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM expired_message_tombstones WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM community_comments WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM contact_disappearing_defaults WHERE user_id = l.lid)
+    OR EXISTS(SELECT 1 FROM offline_queue WHERE chat_id = l.lid)
+    OR EXISTS(SELECT 1 FROM status_items WHERE author_id = l.lid)
+    OR EXISTS(SELECT 1 FROM status_mutes WHERE user_id = l.lid)
+    OR l.lid IN (
+        SELECT json_extract(reply_json, '$.remote_jid') FROM messages WHERE reply_json IS NOT NULL
+        UNION ALL
+        SELECT json_extract(reply_json, '$.remote_jid') FROM drafts WHERE reply_json IS NOT NULL
+        UNION ALL
+        SELECT chat_id FROM call_logs
+        UNION ALL
+        SELECT peer_id FROM call_logs
+        UNION ALL
+        SELECT viewer_id FROM status_viewers
+    )
+)
+ORDER BY l.lid ASC";
+
 impl SqliteChatStore {
     pub fn list_unmerged_lid_pairs(&self) -> Result<Vec<(String, String)>> {
         let conn = self.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT l.lid, l.pn
-         FROM lid_pn_map l
-         WHERE l.lid != '' AND l.pn != '' AND (
-             EXISTS(SELECT 1 FROM chats WHERE id = l.lid)
-             OR EXISTS(SELECT 1 FROM messages WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM messages WHERE sender_id = l.lid)
-             OR EXISTS(SELECT 1 FROM message_reactions WHERE sender_id = l.lid)
-             OR EXISTS(SELECT 1 FROM message_receipts WHERE user_id = l.lid)
-             OR EXISTS(SELECT 1 FROM contacts WHERE id = l.lid)
-             OR EXISTS(SELECT 1 FROM chat_labels WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM favorite_chats WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM deferred_chat_flags WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM drafts WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM chat_themes WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM scheduled_messages WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM call_logs WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM call_logs WHERE peer_id = l.lid)
-             OR EXISTS(SELECT 1 FROM pending_mutations WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM message_secrets WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM incoming_scheduled_envelopes WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM pending_scheduled_reveals WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM pending_read_receipts WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM pending_unread_marks WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM chat_history_cutoffs WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM expired_message_tombstones WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM messages WHERE reply_json IS NOT NULL AND json_extract(reply_json, '$.remote_jid') = l.lid)
-             OR EXISTS(SELECT 1 FROM drafts WHERE reply_json IS NOT NULL AND json_extract(reply_json, '$.remote_jid') = l.lid)
-             OR EXISTS(SELECT 1 FROM community_comments WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM contact_disappearing_defaults WHERE user_id = l.lid)
-             OR EXISTS(SELECT 1 FROM offline_queue WHERE chat_id = l.lid)
-             OR EXISTS(SELECT 1 FROM status_items WHERE author_id = l.lid)
-             OR EXISTS(SELECT 1 FROM status_mutes WHERE user_id = l.lid)
-             OR EXISTS(SELECT 1 FROM status_viewers WHERE viewer_id = l.lid)
-         )
-         ORDER BY l.lid ASC",
-    )?;
-    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
+        let mut stmt = conn.prepare_cached(UNMERGED_LID_PAIRS)?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 
     pub fn remap_user_in_group_messages(&self, from_lid: &UserId, into_pn: &UserId) -> Result<()> {
         if from_lid == into_pn {
@@ -561,4 +567,45 @@ fn remap_remote_quotes_in_tx(tx: &Transaction<'_>, from: &ChatId, into: &ChatId)
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UNMERGED_LID_PAIRS;
+    use crate::domain::{ChatId, QuotedMessage};
+    use crate::storage::sqlite::test_support::{m, store, text};
+    use rusqlite::StatementStatus;
+
+    #[test]
+    fn lid_reconciliation_scans_replies_once_across_all_mappings() {
+        let store = store();
+        let mut messages = Vec::new();
+        for i in 0..128 {
+            store
+                .upsert_lid_pn(&format!("{i}@lid"), &format!("{i}@s.whatsapp.net"))
+                .unwrap();
+            let mut message = text(&format!("reply-{i}"), i, "reply");
+            message.reply_to = Some(QuotedMessage {
+                message_id: m("original"),
+                sender_name: "Ana".into(),
+                preview: "hi".into(),
+                thumbnail_path: None,
+                remote_jid: Some(ChatId::new("42@lid")),
+                from_me: false,
+            });
+            messages.push(message);
+        }
+        store.upsert_messages(&messages).unwrap();
+
+        let conn = store.read_conn();
+        let mut stmt = conn.prepare(UNMERGED_LID_PAIRS).unwrap();
+        let lids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(lids, ["42@lid"]);
+        let scans = stmt.get_status(StatementStatus::FullscanStep);
+        assert!(scans <= 2 * 128, "scanned {scans} rows for 128 mappings and replies");
+    }
 }

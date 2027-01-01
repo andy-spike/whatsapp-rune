@@ -117,6 +117,7 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
             );
         }
         Event::Connected(_) => {
+            tracing::info!("connected to WhatsApp");
             auth(core, AuthPrompt::None);
             return Some(vec![Signal::Connected]);
         }
